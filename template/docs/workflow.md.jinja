@@ -24,8 +24,18 @@ The commands use `hardware=cuda_8gb`. Replace it with your profile: `mps`, `clou
 | The dataset | [Bring in a real dataset](#bring-in-a-real-dataset) | `scripts/train.py` with `hardware=cpu_smoke data=<name>` |
 | The model | `src/{{ package_name }}/models/system.py` | `just test tests/test_shapes.py` |
 | The loss | `src/{{ package_name }}/training/losses.py` | `just test` |
+| The rules for raw data | A copy of `data/expectations/example.yaml` | `just check-data` |
+{%- if include_rl %}
+| The simulated robot | `rl/envs/pipe_nav/pipe_nav.h` | `just rl-test` |
+| Its rewards and training settings | `rl/configs/pipe_nav.ini` | `just rl-train` |
+| The PufferLib version | `rl/configs/pufferlib.toml` | `just rl-test` |
+{%- endif %}
+| Where a library writes | `src/{{ package_name }}/utils/paths.py` | `just test tests/test_layout.py` |
+| A folder of the project | `src/{{ package_name }}/utils/layout.py`, and the table in `README.md` | `just layout` |
 | A metric | `src/{{ package_name }}/eval/metrics.py` | `just test tests/test_metrics.py` |
 | The packages | `pyproject.toml` | `just setup` or `just setup-gpu`, then commit `uv.lock` |
+
+Not sure where a file belongs? See "What goes where" in `README.md`.
 
 Leave `uv.lock`, `.copier-answers.yml` and everything in `runs/` and `data/curated/` to the tools that write them.
 
@@ -98,18 +108,19 @@ gh pr create --draft --fill
 
 **Situation:** the synthetic data works, and you have your own.
 
-1. **Name the independent unit.** Ask what two samples can share: a person, a document, a session, a video. That is the `group_id`. Write it in `specs/SPEC.md`.
-2. **Count the groups, not the samples.** `just evaluate` refuses fewer than 6 groups and adds a note below 30. With an 80/10/10 split, 30 validation groups need about 300 groups in total.
-3. **Record the license** in `data/manifests/licenses.yaml`, with the clause copied from the real license.
+1. **Check the raw files.** Copy `data/expectations/example.yaml`, name it after your dataset, and run `just check-data`. Do this first: later steps assume that the columns are there and hold what you expect.
+2. **Name the independent unit.** Ask what two samples can share: a person, a document, a session, a video. That is the `group_id`. Write it in `specs/SPEC.md`.
+3. **Count the groups, not the samples.** `just evaluate` refuses fewer than 6 groups and adds a note below 30. With an 80/10/10 split, 30 validation groups need about 300 groups in total.
+4. **Record the license** in `data/manifests/licenses.yaml`, with the clause copied from the real license.
 {%- if include_curator %}
-4. **Write the pipeline.** In `curation/pipelines/run.py`, replace the body of `load_records`, and extend `filter_records` for the defects in your data. Set the name and `modality_dims` in `curation/configs/base_ray.yaml`, then run `just curate` and `just test-curation`. Whole groups go to one split automatically. The tests keep using small synthetic records, because CI does not have your raw data.
-5. **Read the drop report** in `reports/curation/`. Look at a few dropped records yourself.
+5. **Write the pipeline.** In `curation/pipelines/run.py`, replace the body of `load_records`, and extend `filter_records` for the defects in your data. Set the name and `modality_dims` in `curation/configs/base_ray.yaml`, then run `just curate` and `just test-curation`. Whole groups go to one split automatically. The tests keep using small synthetic records, because CI does not have your raw data.
+6. **Read the drop report** in `reports/curation/`. Look at a few dropped records yourself.
 {%- else %}
-4. **Write the shards** to `data/curated/` with `write_parquet_shard` from `src/{{ package_name }}/data/datasets.py`. Put whole groups in one split, for example by a hash of the `group_id`.
-5. **Write the manifest** to `data/manifests/` with `DatasetManifest.save`, with the SHA-256 of every shard.
+5. **Write the shards** to `data/curated/` with `write_parquet_shard` from `src/{{ package_name }}/data/datasets.py`. Put whole groups in one split, for example by a hash of the `group_id`.
+6. **Write the manifest** to `data/manifests/` with `DatasetManifest.save`, with the SHA-256 of every shard.
 {%- endif %}
-6. **Point the config at it.** Copy `configs/data/multimodal_v1.yaml` to a file with the name of your dataset, and set the manifest, `modality_dims` and `num_classes`. Use the same name in the manifest and the license entry. Do not reuse `multimodal_v1`: its license entry already allows training, so your data would pass the license check without anyone reading its license.
-7. **Try it on two steps**, then commit the manifest, the license entry and the config:
+7. **Point the config at it.** Copy `configs/data/multimodal_v1.yaml` to a file with the name of your dataset, and set the manifest, `modality_dims` and `num_classes`. Use the same name in the manifest and the license entry. Do not reuse `multimodal_v1`: its license entry already allows training, so your data would pass the license check without anyone reading its license.
+8. **Try it on two steps**, then commit the manifest, the license entry and the config:
 
 ```bash
 uv run python scripts/train.py hardware=cpu_smoke data=<your-dataset>

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 [project]
-name = "ml-multimodal-template"
+name = "aule-template"
 version = "0.1.0"
-description = "Copier template for reproducible multimodal ML, edge AI and portfolio projects."
+description = "Copier template for Aule's reproducible ML and robotics projects."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"

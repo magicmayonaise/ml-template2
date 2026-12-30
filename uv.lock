@@ -213,7 +213,7 @@ wheels = [
 ]
 
 [[package]]
-name = "ml-multimodal-template"
+name = "aule-template"
 version = "0.1.0"
 source = { virtual = "." }
 

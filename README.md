@@ -1,15 +1,17 @@
-# ml-multimodal-template
+# aule-template
 
-A [Copier](https://copier.readthedocs.io) template for ML projects that are reproducible from the first commit. It is not tied to a domain or dataset. It runs on macOS (Apple Silicon), Linux and WSL2 (CPU or NVIDIA), Windows and GitHub Actions.
+A [Copier](https://copier.readthedocs.io) template for Aule's ML and robotics projects, reproducible from the first commit. It starts from [ml-multimodal-template](https://github.com/magicmayonaise/ml-multimodal-template) and adds Hugging Face Transformers and Datasets, Great Expectations, PufferLib with Constellation, and notebooks for Kaggle, Google Colab and Camber.
 
-[![Template CI](https://github.com/magicmayonaise/ml-multimodal-template/actions/workflows/template-ci.yml/badge.svg)](https://github.com/magicmayonaise/ml-multimodal-template/actions/workflows/template-ci.yml)
+It runs on Linux and WSL2 (CPU or NVIDIA), macOS (Apple Silicon), Windows and GitHub Actions. PufferLib needs Linux or WSL2.
+
+[![Template CI](https://github.com/magicmayonaise/aule-template/actions/workflows/template-ci.yml/badge.svg)](https://github.com/magicmayonaise/aule-template/actions/workflows/template-ci.yml)
 
 ## Create a project
 
-You need [uv](https://docs.astral.sh/uv/) and [just](https://just.systems) (`uv tool install rust-just`).
+You need [uv](https://docs.astral.sh/uv/) and [just](https://just.systems) (`uv tool install rust-just`). This repository is private, so git also has to be signed in to GitHub: run `gh auth login`, then `gh auth setup-git`.
 
 ```bash
-uvx copier copy gh:magicmayonaise/ml-multimodal-template my-project
+uvx copier copy gh:magicmayonaise/aule-template my-project
 cd my-project
 just setup       # or `just setup-gpu` for an NVIDIA GPU
 just ci          # check, test, and train two small models
@@ -18,6 +20,11 @@ just ci          # check, test, and train two small models
 ## What you get
 
 - A small working multimodal model that handles missing modalities, with a training loop that supports fp16, bf16 and gradient accumulation.
+- One fixed place for the files of every library, both the ones it needs and the ones it writes. A test names every misplaced file.
+- Public datasets and pretrained models from Hugging Face, pinned to an exact commit.
+- Great Expectations rules that check raw data before any code uses it.
+- `rl/`, a separate project with PufferLib 4.0: a first environment in C (drive through a tube and reverse out), training, sweeps, ONNX export and Constellation.
+- Notebooks that set up Kaggle, Google Colab and Camber, and one for exploring data.
 - PyTorch from exclusive `cpu` and `cuda` extras, so CI never downloads CUDA wheels.
 - A paired significance test that treats the person, document or video as the independent unit, not the single row. It says so when a result rests on few or skewed groups.
 - Data contracts: checksummed manifests, a license check, and leakage checks by ID, group and content.
@@ -38,21 +45,26 @@ just ci          # check, test, and train two small models
 | `include_curator` | no | Adds `curation/`, a separate project for NVIDIA NeMo Curator |
 | `include_edge_deploy` | no | Adds `deploy/` and tested ONNX export |
 | `include_hf_sync` | yes | Adds data sync with the Hugging Face Hub |
+| `include_rl` | yes | Adds `rl/`, a separate project for PufferLib and Constellation |
 
 The curation pipeline is a working stub on synthetic records. It shows the data contract from curation to training; you add the NeMo Curator stages.
 
 ## Folder structure
 
-A generated project has these folders. Only the main files are shown. Folders marked with an option exist only when that option is on.
+A generated project has these folders. Only the main files are shown. Folders marked with an option exist only when that option is on. The project's own README has a table of [what goes where](template/README.md.jinja), library by library.
 
 ```text
 my-project/
+├── .cache/                # Everything libraries download or build, ignored by git
+│   ├── huggingface/       # Models and datasets
+│   ├── pufferlib/         # PufferLib's source and builds (include_rl)
+│   └── torch/, wandb/, matplotlib/, great_expectations/, ccache/
 ├── .github/
 │   └── workflows/         # CI
 ├── configs/               # Hydra configuration
 │   ├── data/              # Datasets: synthetic or curated shards
 │   ├── experiment/        # One file per experiment
-│   ├── hardware/          # Profiles: CPU, Apple Silicon, 8 GB GPU, cloud GPU
+│   ├── hardware/          # Profiles: CPU, Apple Silicon, 8 GB GPU, T4, cloud GPU
 │   ├── model/             # Model settings
 │   ├── storage/           # Where data lives: local or Hugging Face Hub
 │   └── train.yaml         # Entry point for training
@@ -63,6 +75,7 @@ my-project/
 │   └── tests/
 ├── data/
 │   ├── curated/           # Shards for training, ignored by git
+│   ├── expectations/      # Great Expectations rules for raw data, committed
 │   ├── manifests/         # Checksums and licenses, committed
 │   └── raw/               # Source files, ignored by git
 ├── deploy/                # Edge devices (include_edge_deploy)
@@ -71,25 +84,36 @@ my-project/
 ├── docs/                  # Guides, architecture and model card
 │   ├── adr/               # Decision records
 │   ├── daily-card.md      # One-page version of the workflow guide
+│   ├── platforms.md       # Set up Kaggle, Colab, Camber and your own PC
 │   └── workflow.md        # What to do when, step by step
 ├── handoff/               # Short notes between work sessions
-├── notebooks/
-├── reports/
+├── notebooks/             # One per platform, and eda.ipynb
+├── reports/               # Results to keep, committed
 │   ├── curation/          # Drop reports (include_curator)
+│   ├── data_quality/      # Results of the Great Expectations checks
+│   ├── eda/               # Figures and tables from exploring data
 │   └── eval/              # Model comparisons
+├── rl/                    # Separate uv project for PufferLib (include_rl)
+│   ├── configs/           # Settings per environment, and the PufferLib version
+│   ├── envs/              # One folder per environment, in C
+│   ├── patches/           # Fixes for PufferLib itself
+│   ├── pipelines/         # Build, train, sweep, watch, export, Constellation
+│   └── tests/
 ├── runs/                  # One folder per run, ignored by git
-├── scripts/               # Command-line entry points: train, predict, evaluate, sync
+│   ├── <date>/<time>/     # Logs, model, predictions, wandb/
+│   └── rl/                # The same for rl/, and constellation/
+├── scripts/               # Command-line entry points: train, predict, evaluate, data
 ├── specs/                 # Intent, specification and plan
 ├── src/
 │   └── <package_name>/    # All reusable code
-│       ├── data/          # Datasets, manifests, transforms and collators
+│       ├── data/          # Datasets, downloads, quality checks, manifests, transforms
 │       ├── eval/          # Metrics, significance test and export
 │       ├── models/
 │       │   ├── encoders/  # One encoder per modality
 │       │   ├── fusion/    # Combines the modalities
 │       │   └── heads/     # Task outputs
 │       ├── training/      # Loop, losses and callbacks
-│       ├── utils/         # Checkpoints, hashing and seeding
+│       ├── utils/         # Library folders, layout check, checkpoints, hashing, seeding
 │       └── contracts.py   # Schemas for configs and data
 ├── tests/
 ├── AGENTS.md              # Rules for coding agents
@@ -117,7 +141,7 @@ Besides the usual rules, the project bans a few imports and says what to use ins
 TID251 `pickle` is banned: Loading a pickle can run code. Use safetensors, Parquet or JSON.
 ```
 
-The other bans are `torch.load`, and `ray` and `nemo_curator` outside `curation/`. To add one, extend `[tool.ruff.lint.flake8-tidy-imports.banned-api]`.
+The other bans are `torch.load`, `ray` and `nemo_curator` outside `curation/`, and `pufferlib` outside `rl/`. To add one, extend `[tool.ruff.lint.flake8-tidy-imports.banned-api]`.
 
 ### ty
 
@@ -180,7 +204,7 @@ uvx copier update
 ## Work on the template
 
 ```text
-ml-multimodal-template/
+aule-template/
 ├── .github/
 │   └── workflows/     # CI for the template
 ├── template/          # Source of every generated project
@@ -196,9 +220,36 @@ uv run pytest -m "not e2e"   # seconds: renders projects and lints them
 uv run pytest                # minutes: also installs, tests and trains them
 ```
 
+On Linux, the tests of `rl/` need `sudo apt install clang g++ libomp-dev`.
+
+A pull request is tested on Linux. To test on macOS too, open **Actions**, **Template CI**, **Run workflow**: a private repository pays ten times as many minutes for macOS.
+
 Files in `template/` that end in `.jinja` are rendered. Wrap literal double braces, such as those in GitHub Actions or just, in `{% raw %}` and `{% endraw %}`.
 
 To release, tag a commit and push the tag. `copier copy` and `copier update` use the newest tag.
+
+## Bring in changes from the original template
+
+This repository keeps the full history of `ml-multimodal-template`, so git can merge its later fixes. Do this once, so that git knows the address and never pushes to it:
+
+```bash
+git remote add upstream https://github.com/magicmayonaise/ml-multimodal-template.git
+git remote set-url --push upstream DISABLED
+```
+
+Then, for each update:
+
+```bash
+git switch main
+git pull
+git fetch upstream
+git switch -c upstream-fixes
+git merge upstream/main
+uv run pytest -m "not e2e"
+git push -u origin upstream-fixes
+```
+
+Open a pull request for the new branch, and merge it with **Create a merge commit**. A squash would make git offer the same changes again next time.
 
 ## License
 

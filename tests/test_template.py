@@ -19,12 +19,23 @@ import yaml
 from copier import run_copy, run_update
 
 ROOT = Path(__file__).resolve().parents[1]
-MINIMAL = {"include_curator": False, "include_edge_deploy": False, "include_hf_sync": False}
-FULL = {"include_curator": True, "include_edge_deploy": True, "include_hf_sync": True}
+MINIMAL = {
+    "include_curator": False,
+    "include_edge_deploy": False,
+    "include_hf_sync": False,
+    "include_rl": False,
+}
+FULL = {
+    "include_curator": True,
+    "include_edge_deploy": True,
+    "include_hf_sync": True,
+    "include_rl": True,
+}
 OPTIONAL_PATHS = {
     "include_curator": ["curation", "reports/curation"],
     "include_edge_deploy": ["deploy"],
     "include_hf_sync": ["scripts/sync_hf.py", "configs/storage/hf_hub.yaml"],
+    "include_rl": ["rl"],
 }
 
 
@@ -73,7 +84,7 @@ def text_files(project: Path) -> list[Path]:
 
 
 @pytest.mark.parametrize(
-    "enabled", [c for n in range(4) for c in combinations(OPTIONAL_PATHS, n)], ids="+".join
+    "enabled", [c for n in range(5) for c in combinations(OPTIONAL_PATHS, n)], ids="+".join
 )
 def test_optional_modules(tmp_path: Path, enabled: tuple[str, ...]) -> None:
     project = render(tmp_path / "p", **{name: name in enabled for name in OPTIONAL_PATHS})
@@ -84,6 +95,7 @@ def test_optional_modules(tmp_path: Path, enabled: tuple[str, ...]) -> None:
     for path in ("justfile", ".github/workflows/ci.yml"):
         text = (project / path).read_text(encoding="utf-8")
         syncs = [line for line in text.splitlines() if "uv sync" in line]
+        assert ("rl-setup" in text) == ("include_rl" in enabled), path
         assert syncs, path
         for line in syncs:
             assert ("--extra edge" in line) == ("include_edge_deploy" in enabled), line
@@ -114,20 +126,34 @@ def test_answers_render_valid_files(tmp_path: Path, answers: dict[str, str]) -> 
         assert "\r" not in text, path
         assert not text or (text.endswith("\n") and not text.endswith("\n\n")), path
         # GitHub Actions and just use double braces too. Nothing else may be left over.
-        leftover = re.sub(r"\$\{\{.*?\}\}|\{\{ ARGS \}\}|\{\{ if path_exists.*\}\}", "", text)
+        leftover = re.sub(
+            r"\$\{\{.*?\}\}|\{\{ ARGS \}\}|\{\{ if path_exists.*?\) \} \}\}", "", text
+        )
         assert "{{" not in leftover and "{%" not in leftover, path
         if path.suffix == ".toml":
             tomllib.loads(text)
         elif path.suffix in (".yaml", ".yml"):
             yaml.safe_load(text)
+        elif path.suffix == ".ipynb":
+            check_notebook(json.loads(text), path.name)
         if path.suffix in (".py", ".toml") or path.name == "justfile":
             assert text.startswith(f"# SPDX-License-Identifier: {license_id}\n"), path
 
 
+def check_notebook(notebook: dict, name: str) -> None:
+    """Notebooks are committed without outputs, and their code has to be valid."""
+    for cell in notebook["cells"]:
+        if cell["cell_type"] != "code":
+            continue
+        assert cell["outputs"] == [] and cell["execution_count"] is None, name
+        lines = "".join(cell["source"]).splitlines()
+        compile("\n".join(line for line in lines if line[:1] not in "!%"), name, "exec")
+
+
 def test_projects_start_neutral(tmp_path: Path) -> None:
-    """The template serves every kind of project, so no example may come from one of them."""
+    """The template serves several projects, so no example may come from one of them."""
     project = render(tmp_path / "p", **FULL)
-    words = re.compile(r"\b(aule|fly|flies|drosophila|connectome|animals?|mice|helia)\b", re.I)
+    words = re.compile(r"\b(fly|flies|drosophila|connectome|animals?|mice|helia)\b", re.I)
     found = [
         f"{path.relative_to(project)}: {match.group()}"
         for path in text_files(project)
@@ -145,6 +171,13 @@ def test_workflow_guide_matches_the_project(tmp_path: Path, answers: dict[str, b
     justfile = (project / "justfile").read_text(encoding="utf-8")
 
     recipes = set(re.findall(r"^([a-z][a-z-]*)(?: \*ARGS)?:", justfile, re.M))
+    others = [project / "README.md", project / "docs" / "platforms.md"]
+    others += (project / "notebooks").glob("*.ipynb")
+    for path in others:
+        named = re.findall(
+            r"(?:^|`|just\"?, \"?)just ([a-z][a-z-]*)", path.read_text("utf-8"), re.M
+        )
+        assert set(named) <= recipes, path
     used = set(re.findall(r"(?:^|`)just ([a-z][a-z-]*)", guide, re.M))
     assert {"ci", "evaluate", "predict"} <= used <= recipes
     on_card = set(re.findall(r"`just ([a-z][a-z-]*)", card))
@@ -171,6 +204,33 @@ def test_workflow_guide_matches_the_project(tmp_path: Path, answers: dict[str, b
     assert links <= headings
     scenarios = re.findall(r"^### (.+)", guide, re.M)
     assert all(f"[{title}](#" in guide for title in scenarios)
+
+
+@pytest.mark.parametrize("tracker", ["local", "wandb", "mlflow"])
+@pytest.mark.parametrize("answers", [MINIMAL, FULL], ids=["minimal", "full"])
+def test_what_goes_where_is_true(tmp_path: Path, answers: dict[str, bool], tracker: str) -> None:
+    """The table in the README names folders that exist, and that the layout check knows."""
+    project = render(tmp_path / "p", **answers, experiment_tracker=tracker)
+    readme = (project / "README.md").read_text(encoding="utf-8")
+    table = readme.split("## What goes where")[1].split("\n## ")[0]
+    rows = [line for line in table.splitlines() if line.startswith("| ")][2:]
+    paths = {path for row in rows for path in re.findall(r"`([\w.-]+/[^`\s]*)`", row)}
+    layout = (project / "src/my_ml_project/utils/layout.py").read_text(encoding="utf-8")
+    library_folders = (project / "src/my_ml_project/utils/paths.py").read_text(encoding="utf-8")
+    ignored = (project / ".gitignore").read_text(encoding="utf-8").splitlines()
+    made_later = ("runs/", "data/raw/", "deploy/model.onnx", "scripts/export_onnx.py")
+    assert len(paths) > 15
+    for path in paths:
+        top = path.split("/")[0]
+        assert f'"{top}"' in layout, path
+        if top == ".cache":
+            name = path.split("/")[1]
+            assert f'"{name}' in library_folders or name == "pufferlib", path
+        elif not path.startswith(made_later):
+            assert (project / path.split("<")[0]).exists(), path
+    assert {".cache/", "runs/*", "data/raw/*", "data/curated/*"} <= set(ignored)
+    for option, name in (("include_rl", "PufferLib"), ("include_edge_deploy", "the main model")):
+        assert (name in table) == answers[option]
 
 
 def test_awkward_text_is_escaped(tmp_path: Path) -> None:
@@ -216,13 +276,18 @@ def test_torch_index_isolation(tmp_path: Path) -> None:
     assert not (project / "uv.lock").exists()
 
 
-def test_curation_imports_are_banned_in_the_package(tmp_path: Path) -> None:
+def test_offline_imports_are_banned_in_the_package(tmp_path: Path) -> None:
     project = render(tmp_path / "p", **FULL)
-    source = "import nemo_curator\nimport ray\n\nprint(nemo_curator, ray)\n"
+    source = (
+        "import nemo_curator\nimport pufferlib\nimport ray\n\nprint(nemo_curator, pufferlib, ray)\n"
+    )
     (project / "src" / "my_ml_project" / "bad.py").write_text(source)
-    (project / "curation" / "pipelines" / "fine.py").write_text(source)
+    (project / "curation" / "pipelines" / "fine.py").write_text(
+        source.replace("pufferlib", "numpy")
+    )
+    (project / "rl" / "pipelines" / "fine.py").write_text("import pufferlib\n\nprint(pufferlib)\n")
     output = run(project, "ruff", "check", "--no-cache", "--output-format=concise", ".", ok=False)
-    assert output.count("TID251") == 2
+    assert output.count("TID251") == 3
     assert "fine.py" not in output
 
 
@@ -286,6 +351,7 @@ def check_that_gates_can_fail(project: Path) -> None:
     tests = ("uv", "run", "--no-sync", "pytest", "-q", "tests/test_architecture.py")
     layers = ("uv", "run", "--no-sync", "lint-imports", "--no-logo")
     types = ("uv", "run", "--no-sync", "ty", "check")
+    layout = ("just", "layout")
     upward = "\nfrom my_ml_project.training import losses  # noqa: E402, F401\n"
     mistakes = [
         (package / "models" / "system.py", upward, layers, "not allowed to import"),
@@ -293,10 +359,12 @@ def check_that_gates_can_fail(project: Path) -> None:
         (package / "utils" / "hashing.py", '\nCOUNT: int = "one"\n', types, "invalid-assignment"),
         (project / "configs/hardware/mps.yaml", "\nspeling: 1\n", tests, "speling"),
         (project / "TASK-stray.md", "x\n", tests, "TASK-stray.md"),
+        (project / "docs" / "model.pt", "x\n", layout, "docs/model.pt belongs in runs/"),
     ]
     run(project, *tests)
     run(project, *layers)
     run(project, *types)
+    run(project, *layout)
     for path, text, command, reason in mistakes:
         original = path.read_text(encoding="utf-8") if path.exists() else None
         path.write_text((original or "") + text, encoding="utf-8")
@@ -445,6 +513,16 @@ def test_full_project_works(tmp_path: Path) -> None:
     script = ("uv", "run", "--no-sync", "python", "scripts/train.py", *training)
     assert "may not be used for training" in run(project, *script, ok=False)
     registry.write_text(text, encoding="utf-8")
+
+    # Reinforcement learning has its own environment too. PufferLib only runs on Linux.
+    if sys.platform == "linux":
+        run(project, "just", "rl-setup")
+        assert "skipped" not in run(project, "just", "rl-test").splitlines()[-1]
+        run(project, "just", "rl-train", "--train.total-timesteps", "65536")
+        run(project, "just", "rl-export")
+        assert list((project / "runs" / "rl").glob("*/*/policy.onnx"))
+    # After all of this, no library has left a file in the wrong place.
+    run(project, "just", "layout")
 
     push = (
         "uv run --no-sync python scripts/sync_hf.py push multimodal_v1 --repo-id me/data --dry-run"

@@ -45,6 +45,10 @@ fix: _env
     uv run ruff check --fix .
     uv run ruff format .
 
+# Say which files are not where they belong
+layout: _env
+    uv run python -m {{ package_name }}.utils.layout
+
 # Run the CPU test suite
 test *ARGS: _env
     uv run pytest {% raw %}{{ ARGS }}{% endraw %}
@@ -70,7 +74,50 @@ predict *ARGS: _env
 # Compare two runs, or two methods over several seeds, with a paired significance test
 evaluate *ARGS: _env
     uv run python scripts/evaluate.py {% raw %}{{ ARGS }}{% endraw %}
-{% if include_curator %}
+
+# Download a public dataset into data/raw/
+fetch-data *ARGS: _env
+    uv run python scripts/fetch_dataset.py {% raw %}{{ ARGS }}{% endraw %}
+
+# Check raw data against its rules in data/expectations/
+check-data *ARGS: _env
+    uv run python scripts/check_data.py {% raw %}{{ ARGS }}{% endraw %}
+{% if include_rl %}
+# Install PufferLib's packages for the CPU, in their own environment
+rl-setup:
+    uv --directory rl sync --extra cpu
+
+# The same for an NVIDIA GPU. Also needs NVIDIA's compiler: see docs/platforms.md
+rl-setup-gpu:
+    uv --directory rl sync --extra cuda
+
+_rl-env:
+    {% raw %}{{ if path_exists("rl/.venv") == "true" { "" } else { error("No rl/.venv here. Run `just rl-setup`, or `just rl-setup-gpu` for NVIDIA.") } }}{% endraw %}
+
+# Train a policy, by default in pipe_nav
+rl-train *ARGS: _rl-env
+    uv --directory rl run python pipelines/run.py train {% raw %}{{ ARGS }}{% endraw %}
+
+# Train with many different settings
+rl-sweep *ARGS: _rl-env
+    uv --directory rl run python pipelines/run.py sweep {% raw %}{{ ARGS }}{% endraw %}
+
+# Open a window with the newest policy
+rl-watch *ARGS: _rl-env
+    uv --directory rl run python pipelines/run.py watch {% raw %}{{ ARGS }}{% endraw %}
+
+# Write the newest policy to policy.onnx in its run folder
+rl-export *ARGS: _rl-env
+    uv --directory rl run python pipelines/run.py export {% raw %}{{ ARGS }}{% endraw %}
+
+# Show all runs in PufferLib's Constellation
+rl-constellation *ARGS: _rl-env
+    uv --directory rl run python pipelines/run.py constellation {% raw %}{{ ARGS }}{% endraw %}
+
+# Test the environments, and train for a few seconds
+rl-test: _rl-env
+    uv --directory rl run pytest
+{% endif %}{% if include_curator %}
 # Run the curation pipeline in its own environment
 curate *ARGS:
     uv --directory curation sync

@@ -33,10 +33,56 @@ New here, or something went wrong? [docs/workflow.md](docs/workflow.md) shows wh
 | `just smoke` | Train the trivial baseline and the model for two steps, then compare them |
 | `just predict ...` | Score a finished run on another split, such as `test` |
 | `just evaluate ...` | Compare two runs, or two methods over several seeds |
+| `just layout` | Say which files are not where they belong |
+| `just fetch-data ...` | Download a public dataset into `data/raw/` |
+| `just check-data ...` | Check raw data against its rules |
+{%- if include_rl %}
+| `just rl-setup` | Install the packages for `rl/` |
+| `just rl-train` | Train a policy in `pipe_nav` |
+| `just rl-sweep` | Train with many different settings |
+| `just rl-watch` | Open a window with the newest policy |
+| `just rl-export` | Write the newest policy as ONNX |
+| `just rl-constellation` | Show all runs in Constellation |
+| `just rl-test` | Test the environments |
+{%- endif %}
 {%- if include_curator %}
 | `just curate` | Build shards and a manifest in `curation/` |
 | `just test-curation` | Test the curation pipeline |
 {%- endif %}
+
+## What goes where
+
+Every library has one place for the files it needs and one for the files it writes. The paths are set in the code, so they hold in scripts, notebooks and tests. `just layout` names every file that is somewhere else, and `just test` fails until it is moved.
+
+| Library | Files it needs, committed | Files it writes |
+| --- | --- | --- |
+| Hugging Face Datasets | `data/manifests/licenses.yaml` for the license | Your copy: `data/raw/<name>/`. Downloads: `.cache/huggingface/` |
+| Hugging Face Transformers | The model's name and commit, in `configs/` or in the script | Downloads: `.cache/huggingface/`. Trained models: the run folder |
+| Great Expectations | `data/expectations/<name>.yaml` | `reports/data_quality/<name>.md` and `.json` |
+| Pandera and Pydantic | `src/{{ package_name }}/contracts.py` | Nothing |
+| Hydra | `configs/` | `runs/<date>/<time>/.hydra/`, `runs/multirun/` |
+{%- if experiment_tracker == 'wandb' %}
+| Weights & Biases | `tracking` in `configs/train.yaml` | `runs/<date>/<time>/wandb/`. Downloads: `.cache/wandb/` |
+{%- elif experiment_tracker == 'mlflow' %}
+| MLflow | `tracking` in `configs/train.yaml` | `runs/<date>/<time>/mlflow.db` |
+{%- endif %}
+| PyTorch | `configs/model/`, `configs/train.yaml` | `runs/<date>/<time>/`: `model.pt`, `checkpoint.pt`. Downloads: `.cache/torch/` |
+{%- if include_rl %}
+| PufferLib | `rl/envs/<env>/`, `rl/configs/`, `rl/patches/` | Source and builds: `.cache/pufferlib/`. Runs: `runs/rl/<date>/<time>/` |
+| Constellation | Nothing | `runs/rl/constellation/` |
+| ONNX, from PufferLib | Nothing | `runs/rl/<date>/<time>/policy.onnx` |
+{%- endif %}
+{%- if include_edge_deploy %}
+| ONNX, from the main model | `scripts/export_onnx.py`, which you add | `deploy/model.onnx` |
+{%- endif %}
+| Matplotlib | Nothing | Figures: `reports/eda/`. Cache: `.cache/matplotlib/` |
+| Jupyter | `notebooks/`, without outputs | On Kaggle and Colab, one zip with `runs/` and `reports/` |
+
+- **Committed:** everything that you write, the manifests and the reports.
+- **Ignored by git:** `.cache/`, `runs/`, `data/raw/` and `data/curated/`. Deleting `.cache/` is safe: everything in it can be downloaded or built again.
+- **Outside the project, on purpose:** login keys, and the caches that uv and pre-commit share between projects. They stay in your home folder.
+
+To add a folder, add it to `src/{{ package_name }}/utils/layout.py` and to this table.
 
 ## Train
 
@@ -52,6 +98,7 @@ uv run python scripts/train.py hardware=cuda_8gb model.fusion=mean train.max_ste
 | `cpu_smoke` | Two steps on any machine. It always limits the run to two steps |
 | `mps` | Apple Silicon |
 | `cuda_8gb` | NVIDIA GPU with 8 GB: fp16 and gradient accumulation |
+| `cloud_t4` | The T4 of Kaggle and Google Colab: fp16. See [docs/platforms.md](docs/platforms.md) |
 | `cloud_gpu` | A100 or H100: bf16 and large batches |
 
 Each run writes a folder in `runs/<date>/<time>/`:
@@ -92,6 +139,15 @@ just predict --run runs/<date>/<time> --split test
 
 ## Use your own data
 
+Before the steps below, check raw data as it arrives. Copy `data/expectations/example.yaml`, name it after your dataset, and write what has to be true about it:
+
+```bash
+just fetch-data <owner>/<dataset> --revision <commit> --name tubes      # or copy your own file
+just check-data data/raw/tubes/train.parquet --rules data/expectations/tubes.yaml
+```
+
+Great Expectations checks what comes from outside. Pandera and Pydantic check what the code passes around afterwards.
+
 1. {% if include_curator %}Run `just curate`, or write{% else %}Write{% endif %} Parquet or WebDataset shards to `data/curated/`, in the layout of `write_parquet_shard` in `src/{{ package_name }}/data/datasets.py`. Every sample needs a `group_id`: the person, document, session or video it comes from. If your samples are independent, repeat the `sample_id`.
 2. Commit a manifest to `data/manifests/`. It lists every shard with its SHA-256. Record the license in `data/manifests/licenses.yaml`.
 3. Copy `configs/data/multimodal_v1.yaml` to a file with the name of your dataset, and set the manifest, `modality_dims` and `num_classes`. Do not reuse `multimodal_v1`: its license entry already allows training.
@@ -115,7 +171,26 @@ For another task, such as regression, text generation or reinforcement learning,
 
 `scripts/evaluate.py` works for any task, as long as each run writes one record per sample with `sample_id`, `group_id` and one number per metric.
 
-## Update from the template
+{% if include_rl %}## Reinforcement learning
+
+`rl/` is a separate project with [PufferLib](https://puffer.ai) 4.0. It trains in simulators written in C, on Linux or WSL. [docs/platforms.md](docs/platforms.md) lists the packages to install first.
+
+```bash
+just rl-setup
+just rl-train                 # about 20 seconds on a CPU
+just rl-watch                 # see it drive
+just rl-export                # policy.onnx, checked against PyTorch
+just rl-sweep                 # 10 runs with different settings, a few minutes
+just rl-constellation         # compare all runs
+```
+
+The first environment, `pipe_nav`, is a straight tube seen from above: drive to the end, then reverse out without touching the wall. **Its numbers are made up.** Replace the speed, the steering and the slip in `rl/envs/pipe_nav/pipe_nav.h` once you have measured the real robot. The policy sees its exact position, which a real robot does not, so treat the result as a test of the pipeline and not of the robot.
+
+Options after the command go to PufferLib: `just rl-train --env.slip 0.04 --train.seed 1`. Add `--track` to log with Weights & Biases, offline unless you set `WANDB_MODE=online`.
+
+**To add an environment,** copy `rl/envs/pipe_nav/`, `rl/configs/pipe_nav.ini` and `rl/tests/pipe_nav_test.c`, rename them, and run `just rl-test`.
+
+{% endif %}## Update from the template
 
 ```bash
 uvx copier update
