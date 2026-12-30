@@ -1,0 +1,159 @@
+# SPDX-License-Identifier: {{ license }}
+"""Find files that are not where they belong. Run it with `just layout`; the tests run it too.
+
+The table under "What goes where" in the README describes the same rules. To add a folder on
+purpose, add it to `FOLDERS` here and to that table.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from collections.abc import Iterator
+from pathlib import Path, PurePosixPath
+
+from {{ package_name }}.utils.paths import ROOT
+
+FOLDERS = frozenset(
+    {
+        "configs",
+        "data",
+        "docs",
+        "handoff",
+        "notebooks",
+        "reports",
+        "runs",
+        "scripts",
+        "specs",
+        "src",
+        "tests",
+{%- if include_curator %}
+        "curation",
+{%- endif %}
+{%- if include_edge_deploy %}
+        "deploy",
+{%- endif %}
+{%- if include_rl %}
+        "rl",
+{%- endif %}
+    }
+)
+
+# Caches, environments and settings of tools. Git ignores them, except .github.
+UNCHECKED = frozenset(
+    {
+        ".cache",
+        ".camber",
+        ".claude",
+        ".git",
+        ".github",
+        ".hypothesis",
+        ".idea",
+        ".import_linter_cache",
+        ".ipynb_checkpoints",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".venv",
+        ".vscode",
+        "__pycache__",
+    }
+)
+
+ROOT_FILES = frozenset(
+    {
+        ".copier-answers.yml",
+        ".DS_Store",
+        ".env",
+        ".env.example",
+        ".env.local",
+        ".git",  # a file in a git worktree
+        ".gitattributes",
+        ".gitignore",
+        ".pre-commit-config.yaml",
+        ".python-version",
+        "AGENTS.md",
+        "CLAUDE.local.md",
+        "CLAUDE.md",
+        "justfile",
+        "LICENSE",
+        "pyproject.toml",
+        "README.md",
+        "REVIEW.md",
+        "uv.lock",
+    }
+)
+
+# Folders and files that libraries create wherever you happen to be, and where they belong.
+SPILLS = {
+    "artifacts": "runs/<date>/<time>/ (Weights & Biases downloads)",
+    "cache.json": "runs/rl/constellation/ (Constellation)",
+    "checkpoints": "runs/<date>/<time>/",
+    "great_expectations": "data/expectations/ and reports/data_quality/ (Great Expectations)",
+    "gx": "data/expectations/ and reports/data_quality/ (Great Expectations)",
+    "logs": "runs/<date>/<time>/",
+    "mlruns": "runs/<date>/<time>/ (MLflow)",
+    "multirun": "runs/multirun/ (Hydra)",
+    "outputs": "runs/<date>/<time>/ (Hydra)",
+    "wandb": "runs/<date>/<time>/wandb/ (Weights & Biases)",
+}
+
+RUNS = ("runs", "deploy", "tests/fixtures")
+DATA = ("data", "runs", "tests/fixtures")
+TYPES = {
+    ".arrow": DATA,
+    ".bin": RUNS,
+    ".ckpt": RUNS,
+    ".csv": (*DATA, "reports"),
+    ".ini": ("rl/configs",),
+    ".ipynb": ("notebooks",),
+    ".jsonl": (*DATA, "reports"),
+    ".npy": DATA,
+    ".npz": DATA,
+    ".onnx": RUNS,
+    ".parquet": DATA,
+    ".pt": RUNS,
+    ".pth": RUNS,
+    ".safetensors": RUNS,
+    ".tar": DATA,
+}
+
+
+def _files(root: Path) -> Iterator[PurePosixPath]:
+    """List files, without looking inside runs, data and tool folders."""
+    for folder, names, files in os.walk(root):
+        here = PurePosixPath(Path(folder).relative_to(root).as_posix())
+        for name in list(names):
+            if name in SPILLS and here.parts[:1] not in (("runs",), ("data",)):
+                names.remove(name)
+                yield here / name
+            elif name in UNCHECKED or str(here / name) in ("runs", "data/raw"):
+                names.remove(name)
+        yield from (here / name for name in files)
+
+
+def find_misplaced(root: Path = ROOT) -> list[str]:
+    """Return one line per misplaced file or folder, saying where it belongs."""
+    problems: list[str] = []
+    for path in _files(root):
+        home = SPILLS.get(path.name)
+        allowed = TYPES.get(path.suffix)
+        if home is not None:
+            problems.append(f"{path} belongs in {home}")
+        elif len(path.parts) == 1:
+            if path.name not in ROOT_FILES:
+                problems.append(f"{path} is not one of the files of the main folder")
+        elif path.parts[0] not in FOLDERS:
+            problems.append(f"{path.parts[0]}/ is not one of the project's folders")
+        elif allowed and not any(path.is_relative_to(folder) for folder in allowed):
+            problems.append(f"{path} belongs in {' or '.join(f'{f}/' for f in allowed)}")
+    return sorted(set(problems))
+
+
+def main() -> int:
+    problems = find_misplaced()
+    print("\n".join(problems) or "Every file is where it belongs.")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

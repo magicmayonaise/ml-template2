@@ -1,4 +1,8 @@
 # SPDX-License-Identifier: {{ license }}
 """Core package for {{ project_slug }}."""
 
+from {{ package_name }}.utils.paths import use_project_folders
+
 __version__ = "0.1.0"
+
+use_project_folders()  # before any library that reads these settings
