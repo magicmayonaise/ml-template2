@@ -24,6 +24,7 @@
     "from getpass import getpass\n",
     "\n",
     "FOLDER = os.path.expanduser(\"~\")\n",
+    "os.environ[\"RUN_PLATFORM\"] = \"camber\"  # part of every run's name\n",
     "os.environ[\"GITHUB_TOKEN\"] = getpass(\"Read-only GitHub key for this repository: \")"
    ]
   },
@@ -67,7 +68,7 @@
     "# Build the project's own environment, and offer it as a kernel in Jupyter.\n",
     "!pip install --quiet uv rust-just\n",
     "!just setup\n",
-    "!uv run python -m ipykernel install --user --name {{ project_slug }} --display-name \"{{ project_slug }}\""
+    "!uv run python -m ipykernel install --user --name {{ project_slug }} --env RUN_PLATFORM camber"
    ]
   },
   {

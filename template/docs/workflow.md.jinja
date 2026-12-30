@@ -135,12 +135,14 @@ uv run python scripts/train.py hardware=cpu_smoke data=<your-dataset>
 **Situation:** the data loads, and you want to know whether the model learns anything.
 
 ```bash
-uv run python scripts/train.py hardware=cuda_8gb experiment=exp_000_trivial hydra.run.dir=runs/trivial
-uv run python scripts/train.py hardware=cuda_8gb experiment=exp_001_baseline hydra.run.dir=runs/mean
+uv run python scripts/train.py hardware=cuda_8gb experiment=exp_000_trivial
+uv run python scripts/train.py hardware=cuda_8gb experiment=exp_001_baseline
 just evaluate --group-col group_id \
-  --baseline-preds runs/trivial/predictions_val.jsonl \
-  --candidate-preds runs/mean/predictions_val.jsonl
+  --baseline-preds runs/*_exp000-trivial_*/predictions_val.jsonl \
+  --candidate-preds runs/*_exp001-baseline_*/predictions_val.jsonl
 ```
+
+The code names each run after its experiment, and `*` stands for the rest of the name. If you ran one of them twice, `just evaluate` stops: type the whole name of the run you want. "Run names" in `README.md` explains the parts.
 
 `exp_001_baseline` uses the synthetic data. Add `data=multimodal_v1` to both runs for your own.
 
@@ -162,14 +164,14 @@ Then open the report in `reports/eval/`, write its Interpretation section, and c
 2. Change **one** thing, and train both sides with the same seeds:
 
 ```bash
-uv run python scripts/train.py -m hardware=cuda_8gb model.fusion=mean seed=1,2,3,4,5 hydra.sweep.dir=runs/sweeps/mean
-uv run python scripts/train.py -m hardware=cuda_8gb model.fusion=gated seed=1,2,3,4,5 hydra.sweep.dir=runs/sweeps/gated
+uv run python scripts/train.py -m hardware=cuda_8gb model.fusion=mean name=mean seed=1,2,3,4,5
+uv run python scripts/train.py -m hardware=cuda_8gb model.fusion=gated name=gated seed=1,2,3,4,5
 just evaluate --group-col group_id \
-  --baseline-preds runs/sweeps/mean/*/predictions_val.jsonl \
-  --candidate-preds runs/sweeps/gated/*/predictions_val.jsonl
+  --baseline-preds runs/*_mean_*/predictions_val.jsonl \
+  --candidate-preds runs/*_gated_*/predictions_val.jsonl
 ```
 
-   `-m` starts one run per seed. It has to come before the other options.
+   `-m` starts one run per seed. It has to come before the other options. `name` is the label that you find the runs by, so give each side its own.
 
 3. Read both tables. They answer different questions:
 
@@ -180,19 +182,19 @@ just evaluate --group-col group_id \
 
 **Done when:** you can say yes or no to both. Claim that the method is better only if the adjusted p-value is below 0.05 **and** the seed interval excludes 0.
 
-**Common mistakes:** picking the best seed, adding seeds until the result looks good, tuning only your own method, or reusing a sweep folder, which mixes old files with new ones.
+**Common mistakes:** picking the best seed, adding seeds until the result looks good, tuning only your own method, or reusing a label. If you repeat a side, `just evaluate` stops because it finds each seed twice. Give the new runs a new label, such as `name=mean-v2`.
 
 ### Report the final test result
 
 **Situation:** every choice is made. This is the only time you look at the test split.
 
 ```bash
-for run in runs/sweeps/mean/*/ runs/sweeps/gated/*/; do
+for run in runs/*_mean_*/ runs/*_gated_*/; do
   just predict --run "$run" --split test
 done
 just evaluate --group-col group_id \
-  --baseline-preds runs/sweeps/mean/*/predictions_test.jsonl \
-  --candidate-preds runs/sweeps/gated/*/predictions_test.jsonl
+  --baseline-preds runs/*_mean_*/predictions_test.jsonl \
+  --candidate-preds runs/*_gated_*/predictions_test.jsonl
 ```
 
 `just predict` takes the configuration from the run itself. It stops if the data changed, or if the split was already scored.
@@ -258,10 +260,10 @@ If your machine says `No module named 'torch'`, a bare `uv sync` removed it. Run
 
 ```bash
 uv run python scripts/train.py hardware=cuda_8gb data=multimodal_v1 \
-  resume=runs/2026-01-31/14-05-09/checkpoint.pt
+  resume=runs/20260131-140509_adhoc_local_s42_1a2b3c4/checkpoint.pt
 ```
 
-The result goes to a new run folder. If the command sets `hydra.run.dir`, give it a new name. Resume a seed sweep one seed at a time, without `-m`. The run stops if a training option such as the learning rate changed. It does **not** notice a different batch size or dataset, so keep those the same yourself.
+The result goes to a new run folder, with a new name. Resume a seed sweep one seed at a time, without `-m`. The run stops if a training option such as the learning rate changed. It does **not** notice a different batch size or dataset, so keep those the same yourself.
 
 **Out of memory:** halve the batch and double the accumulation. The effective batch size stays the same:
 
@@ -445,7 +447,7 @@ from {{ package_name }}.eval.export import export_onnx
 from {{ package_name }}.training.loop import build_dataset, build_model
 from {{ package_name }}.utils.checkpoint import load_weights
 
-run = Path("runs/mean")
+run = Path("runs/<run>")
 config = json.loads((run / "provenance.json").read_text(encoding="utf-8"))["config"]
 cfg = RunConfig.model_validate(config)
 model = build_model(cfg)

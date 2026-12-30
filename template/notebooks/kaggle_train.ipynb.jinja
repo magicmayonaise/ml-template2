@@ -29,6 +29,7 @@
     "from kaggle_secrets import UserSecretsClient\n",
     "\n",
     "FOLDER = \"/tmp\"  # not /kaggle/working, which Kaggle saves: the environment takes several GB\n",
+    "os.environ[\"RUN_PLATFORM\"] = \"kaggle\"  # part of every run's name\n",
     "for name in (\"GITHUB_TOKEN\", \"WANDB_API_KEY\", \"HF_TOKEN\"):\n",
     "    try:\n",
     "        os.environ[name] = UserSecretsClient().get_secret(name)\n",
@@ -122,7 +123,7 @@
    "id": "7",
    "metadata": {},
    "source": [
-    "The next cell writes one file that you can download from **Output** on the right. Unpack it in your project, and every file is in its place."
+    "The next cell writes one zip file per run, named like the run. Download it from **Output** on the right and unpack it in your project, and every file is in its place."
    ]
   },
   {
@@ -132,14 +133,8 @@
    "metadata": {},
    "outputs": [],
    "source": [
-    "# Pack the runs and reports into one file to download.\n",
-    "import shutil\n",
-    "\n",
-    "results = Path(\"/kaggle/working\") / \"{{ project_slug }}-results\"\n",
-    "staging = Path(\"/tmp/results\")\n",
-    "for folder in (\"runs\", \"reports\"):\n",
-    "    shutil.copytree(project / folder, staging / folder, dirs_exist_ok=True)\n",
-    "print(shutil.make_archive(str(results), \"zip\", staging))"
+    "# Pack each run into one file with the run's name.\n",
+    "!uv run python scripts/pack_runs.py --out /kaggle/working"
    ]
   }
  ],

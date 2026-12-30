@@ -7,7 +7,7 @@ One page for the everyday loop. [workflow.md](workflow.md) explains each step an
 ```bash
 git status --short --branch        # branch, and files not committed yet
 git log --oneline -5               # the last things that were done
-ls -td runs/*/*/ | head -3         # the newest run folders
+ls -d runs/2*/ | tail -3            # the newest runs: their names start with the time
 gh pr status                       # open pull requests and their checks
 ```
 

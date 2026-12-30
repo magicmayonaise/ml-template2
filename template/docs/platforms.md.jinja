@@ -11,6 +11,8 @@ Where to run what, and how to set each place up. Every platform builds the proje
 
 > **Data rule:** only public or made-up data goes to Kaggle, Colab, Camber or Weights & Biases until Aule agrees otherwise. Weights & Biases is offline by default, so runs stay in `runs/`.
 
+Every run has the platform in its name, such as `_kaggle_`. The notebooks set it. In a terminal on Camber, type `export RUN_PLATFORM=camber` first.
+
 ## Make a GitHub key for the notebooks
 
 This repository is private, so the notebooks need a key that can only read it.
@@ -37,21 +39,22 @@ This repository is private, so the notebooks need a key that can only read it.
 2. Choose **GPU T4 x2** as the accelerator. The **P100 does not work**: PyTorch 2.16 no longer supports it. The training uses one of the two T4s.
 3. Switch **Internet** on.
 4. Add the secrets, and run all cells.
-5. Download the results from **Output**, and unpack them in your project folder.
+5. Download the results from **Output**, and unpack them in your project folder. There is one zip file per run, with the name of the run.
 
 ## Google Colab
 
 1. Open `notebooks/colab_train.ipynb` with **File**, **Upload notebook**.
 2. Choose **T4 GPU** under **Runtime**, **Change runtime type**.
 3. Add the secrets, and run all cells.
-4. Unpack the downloaded results in your project folder. Colab deletes its copy when the session ends.
+4. Unpack the downloaded zip file in your project folder. It has the name of the run. Colab deletes its copy when the session ends.
 
 ## Camber
 
 1. Start a notebook on **MICRO** (2 CPUs, 8 GB) or **XXSMALL** (4 CPUs, 16 GB).
 2. Upload and run `notebooks/camber_start.ipynb` once.
 3. Open `notebooks/eda.ipynb` in the project folder, and choose the kernel `{{ project_slug }}`.
-4. Stop the machine when you are done. The free plan has 5 CPU hours a month, as of December 2026.
+4. To bring files back, run `uv run python scripts/pack_runs.py --out ~/results`, and download what is in that folder. Figures from `eda.ipynb` are in `reports/eda/`.
+5. Stop the machine when you are done. The free plan has 5 CPU hours a month, as of December 2026.
 {%- if include_rl %}
 
 ## PufferLib on your PC

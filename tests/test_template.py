@@ -39,10 +39,14 @@ OPTIONAL_PATHS = {
 }
 
 
+TRAIN = ("uv", "run", "--no-sync", "python", "scripts/train.py")
+
+
 def clean_env() -> dict[str, str]:
     """Hide this repository's environment and git identity from the generated project."""
     identity = {"NAME": "Template Test", "EMAIL": "test@example.invalid"}
-    env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "PYTHONPATH")}
+    hidden = ("VIRTUAL_ENV", "PYTHONPATH", "RUN_PLATFORM")
+    env = {k: v for k, v in os.environ.items() if k not in hidden}
     for role in ("AUTHOR", "COMMITTER"):
         env |= {f"GIT_{role}_{key}": value for key, value in identity.items()}
     return env
@@ -65,7 +69,7 @@ def run(cwd: Path, *command: str, ok: bool = True) -> str:
 
 
 def train(project: Path, *overrides: str) -> str:
-    return run(project, "uv", "run", "--no-sync", "python", "scripts/train.py", *overrides)
+    return run(project, *TRAIN, *overrides)
 
 
 def render(dst: Path, src: Path = ROOT, **answers: object) -> Path:
@@ -414,10 +418,16 @@ def test_minimal_project_works(tmp_path: Path) -> None:
     assert provenance["uv_lock_sha256"]
     assert provenance["git"] == {"commit": None, "dirty": True}  # no commit yet
 
-    # The default tracker works without an account.
-    train(project, "hardware=cpu_smoke", "tracking.enabled=true")
+    # The default tracker works without an account, and has the name of the folder.
+    train(project, "hardware=cpu_smoke", "tracking.enabled=true", "name=tracked")
     newest = newest_run(project)
-    assert list(newest.glob("wandb/offline-run-*"))
+    assert "_tracked_local_s42_nogit" in newest.name
+    (log,) = newest.glob("wandb/offline-run-*/run-*.wandb")
+    assert newest.name.encode() in log.read_bytes()
+    message = run(project, *TRAIN, "hardware=cpu_smoke", "hydra.run.dir=runs/x", ok=False)
+    assert "the code names the folder" in message and not (project / "runs" / "x").exists()
+    message = run(project, *TRAIN, "hardware=cpu_smoke", "name=My_run", ok=False)
+    assert "does not fit" in message
 
     # An interrupted run continues from its checkpoint.
     resume = f"resume={(newest / 'checkpoint.pt').relative_to(project).as_posix()}"
@@ -431,20 +441,20 @@ def test_minimal_project_works(tmp_path: Path) -> None:
 
     # Two methods over several seeds, on data that no choice was based on.
     for name, choice in (("a", "exp_000_trivial"), ("b", "exp_001_baseline")):
-        sweep = ("-m", "seed=1,2,3,4,5", f"hydra.sweep.dir=runs/sweeps/{name}")
+        sweep = ("-m", "seed=1,2,3,4,5", f"name=side-{name}")
         train(project, *sweep, "hardware=cpu_smoke", f"experiment={choice}")
-        for folder in sorted((project / "runs" / "sweeps" / name).glob("*/")):
+        for folder in sorted((project / "runs").glob(f"*_side-{name}_*/")):
             run_dir = folder.relative_to(project).as_posix()
             run(project, "just", "predict", "--run", run_dir, "--split", "test")
     files = {
         name: [
-            path.as_posix() for path in project.glob(f"runs/sweeps/{name}/*/predictions_test.jsonl")
+            path.as_posix() for path in project.glob(f"runs/*_side-{name}_*/predictions_test.jsonl")
         ]
         for name in ("a", "b")
     }
     report = run(
         project,
-        *("just", "evaluate", "--group-col", "group_id", "--out-report", "runs/sweeps/report.md"),
+        *("just", "evaluate", "--group-col", "group_id", "--out-report", "runs/smoke/seeds.md"),
         *("--baseline-preds", *files["a"], "--candidate-preds", *files["b"]),
     )
     assert "Samples: 64, in 16 independent groups" in report
@@ -524,7 +534,11 @@ def test_full_project_works(tmp_path: Path) -> None:
         assert "skipped" not in run(project, "just", "rl-test").splitlines()[-1]
         run(project, "just", "rl-train", "--train.total-timesteps", "65536")
         run(project, "just", "rl-export")
-        assert list((project / "runs" / "rl").glob("*/*/policy.onnx"))
+        assert list((project / "runs" / "rl").glob("*/policy.onnx"))
+    run(project, "uv", "run", "--no-sync", "python", "scripts/pack_runs.py", "--out", "../zips")
+    packed = {path.stem for path in (tmp_path / "zips").glob("*.zip")}
+    assert newest.name in packed and all(name.count("_") >= 4 for name in packed)
+
     # After all of this, no library has left a file in the wrong place.
     run(project, "just", "layout")
 

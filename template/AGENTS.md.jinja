@@ -37,6 +37,7 @@ The table under "What goes where" in `README.md` lists every library. `just layo
 ## Rules
 
 - **Files:** never let a library write to its default folder. `utils/paths.py` sets the folders, so import `{{ package_name }}` before Hugging Face or Weights & Biases in a script. A new folder needs an entry in `utils/layout.py` and in the README table.
+- **Run names:** `utils/naming.py` builds the name of every run, and its folder, its tracker and its zip file use it. Never set `hydra.run.dir`, rename a run folder or call `wandb.init` with another name. Set a label with `name=<label>`.
 - **Aule data:** keep Aule's data, weights and results off Kaggle, Colab, Camber, the Hugging Face Hub and Weights & Biases. Only public or made-up data may go there until Aule agrees.
 - **Dependencies:** install with `just setup` or `just setup-gpu`. Never combine the `cpu` and `cuda` extras, and never run a bare `uv sync`, which removes PyTorch. Do not use `UV_EXTRA_INDEX_URL`.
 - **Offline and online code:** code in `src/` must not import `nemo_curator`, `ray` or `pufferlib`. Ruff enforces this. Data reaches training only as shards plus a manifest in `data/manifests/`.

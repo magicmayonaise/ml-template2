@@ -64,7 +64,7 @@ markers = ["slow: downloads and compiles PufferLib, then trains for a few second
 [tool.ruff]
 line-length = 100
 target-version = "py{{ python_version | replace('.', '') }}"
-src = ["pipelines"]
+src = ["pipelines", "../src"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]

@@ -60,23 +60,23 @@ Every library has one place for the files it needs and one for the files it writ
 | Hugging Face Transformers | The model's name and commit, in `configs/` or in the script | Downloads: `.cache/huggingface/`. Trained models: the run folder |
 | Great Expectations | `data/expectations/<name>.yaml` | `reports/data_quality/<name>.md` and `.json` |
 | Pandera and Pydantic | `src/{{ package_name }}/contracts.py` | Nothing |
-| Hydra | `configs/` | `runs/<date>/<time>/.hydra/`, `runs/multirun/` |
+| Hydra | `configs/` | `runs/<run>/.hydra/`. Newest sweep: `runs/multirun.yaml` |
 {%- if experiment_tracker == 'wandb' %}
-| Weights & Biases | `tracking` in `configs/train.yaml` | `runs/<date>/<time>/wandb/`. Downloads: `.cache/wandb/` |
+| Weights & Biases | `tracking` in `configs/train.yaml` | `runs/<run>/wandb/`. Downloads: `.cache/wandb/` |
 {%- elif experiment_tracker == 'mlflow' %}
-| MLflow | `tracking` in `configs/train.yaml` | `runs/<date>/<time>/mlflow.db`, `runs/<date>/<time>/mlflow/` |
+| MLflow | `tracking` in `configs/train.yaml` | `runs/<run>/mlflow.db`, `runs/<run>/mlflow/` |
 {%- endif %}
-| PyTorch | `configs/model/`, `configs/train.yaml` | `runs/<date>/<time>/`: `model.pt`, `checkpoint.pt`. Downloads: `.cache/torch/` |
+| PyTorch | `configs/model/`, `configs/train.yaml` | `runs/<run>/`: `model.pt`, `checkpoint.pt`. Downloads: `.cache/torch/` |
 {%- if include_rl %}
-| PufferLib | `rl/envs/<env>/`, `rl/configs/`, `rl/patches/` | Source and builds: `.cache/pufferlib/`. Runs: `runs/rl/<date>/<time>/` |
+| PufferLib | `rl/envs/<env>/`, `rl/configs/`, `rl/patches/` | Source and builds: `.cache/pufferlib/`. Runs: `runs/rl/<run>/` |
 | Constellation | Nothing | `runs/rl/constellation/` |
-| ONNX, from PufferLib | Nothing | `runs/rl/<date>/<time>/policy.onnx` |
+| ONNX, from PufferLib | Nothing | `runs/rl/<run>/policy.onnx` |
 {%- endif %}
 {%- if include_edge_deploy %}
 | ONNX, from the main model | `scripts/export_onnx.py`, which you add | `deploy/model.onnx` |
 {%- endif %}
 | Matplotlib | Nothing | Figures: `reports/eda/`. Cache: `.cache/matplotlib/` |
-| Jupyter | `notebooks/`, without outputs | On Kaggle and Colab, one zip with `runs/` and `reports/` |
+| Jupyter | `notebooks/`, without outputs | On Kaggle and Colab, one zip per run: `<run>.zip` |
 
 - **Committed:** everything that you write, the manifests and the reports.
 - **Ignored by git:** `.cache/`, `runs/`, `data/raw/` and `data/curated/`. Deleting `.cache/` is safe: everything in it can be downloaded or built again.
@@ -84,13 +84,38 @@ Every library has one place for the files it needs and one for the files it writ
 
 To add a folder, add it to `src/{{ package_name }}/utils/layout.py` and to this table.
 
+## Run names
+
+Every training run has one name. Its folder{% if experiment_tracker != 'local' %}, its {{ {'wandb': 'Weights & Biases', 'mlflow': 'MLflow'}[experiment_tracker] }} run{% endif %} and its zip file from Kaggle or Colab all use it, so you can always find the matching ones.
+
+```text
+20261230-222530_exp001-baseline_kaggle_s42_48e0a4e
+```
+
+| Part | Example | Where it comes from |
+| --- | --- | --- |
+| Start time | `20261230-222530` | The clock, in UTC, so that runs from all platforms sort correctly |
+| Label | `exp001-baseline` | `name=<label>`, or else the experiment, or else `adhoc` |
+| Platform | `kaggle` | `local`, `kaggle`, `colab` or `camber` |
+| Seed | `s42` | `seed` |
+| Code version | `48e0a4e` | The git commit. `-dirty` is added if some changes were not committed |
+| Job, only in a sweep | `j3` | Hydra{% if include_rl %} or PufferLib{% endif %} counts from 0 |
+
+The code builds the name, so you only choose the label: lower-case letters, digits and hyphens, at most 40 characters.
+
+- **Checked before a run:** `scripts/train.py` refuses a label that does not fit, and any folder that you type yourself.
+- **Checked afterwards:** `just layout` and `just test` name every folder in `runs/` that does not fit.
+- **Never overwritten:** a run stops if its folder already holds a run. Only `just smoke` reuses its two folders in `runs/smoke/`.
+
+Files inside a run have fixed names, such as `model.pt`.
+
 ## Train
 
 Choose a hardware profile. There is no default, so a run never lands on the wrong device by accident.
 
 ```bash
 uv run python scripts/train.py hardware=mps experiment=exp_001_baseline
-uv run python scripts/train.py hardware=cuda_8gb model.fusion=mean train.max_steps=500
+uv run python scripts/train.py hardware=cuda_8gb model.fusion=mean train.max_steps=500 name=mean-fusion
 ```
 
 | Profile | Use it for |
@@ -101,7 +126,7 @@ uv run python scripts/train.py hardware=cuda_8gb model.fusion=mean train.max_ste
 | `cloud_t4` | The T4 of Kaggle and Google Colab: fp16. See [docs/platforms.md](docs/platforms.md) |
 | `cloud_gpu` | A100 or H100: bf16 and large batches |
 
-Each run writes a folder in `runs/<date>/<time>/`:
+Each run writes a folder in `runs/<run>/`:
 
 - `provenance.json`: git commit, config, lockfile and data hashes, and hardware
 - `metrics.jsonl` and `summary.md`: training log and results
@@ -109,7 +134,7 @@ Each run writes a folder in `runs/<date>/<time>/`:
 - `model.pt`: weights
 - `checkpoint.pt`: everything needed to continue the run
 
-Continue a run, or train it for longer, with the same settings plus `resume=runs/<date>/<time>/checkpoint.pt`.
+Continue a run, or train it for longer, with the same settings plus `resume=runs/<run>/checkpoint.pt`.
 {% if experiment_tracker == 'wandb' %}
 Weights & Biases logs offline into the same folder and needs no account. Upload a run with `uv run wandb sync <folder>`, or log live with `tracking.mode=online`.
 {% elif experiment_tracker == 'mlflow' %}
@@ -118,10 +143,12 @@ MLflow logs into `mlflow.db` in the same folder. Set `MLFLOW_TRACKING_URI` to us
 ## Compare two runs
 
 ```bash
-just evaluate --group-col group_id --baseline-preds runs/A/predictions_val.jsonl --candidate-preds runs/B/predictions_val.jsonl
+just evaluate --group-col group_id --baseline-preds runs/*_exp000-trivial_*/predictions_val.jsonl --candidate-preds runs/*_exp001-baseline_*/predictions_val.jsonl
 ```
 
-This writes a Markdown report and a JSON file to `reports/eval/`.
+The `*` stands for the parts of the name that you leave out. If a label has several runs with the same seed, type more of the name. PowerShell does not fill in the `*`, so type the whole name there.
+
+This writes a Markdown report and a JSON file to `reports/eval/`, named after both labels, such as `20261230-231502_exp000-trivial-vs-exp001-baseline.md`.
 
 - `--group-col` names the independent unit. Samples from one person, document or video are not independent, and ignoring that makes noise look significant. Use `--independent-samples` only if no two samples share a source.
 - The test needs at least 6 groups. The report adds a note below 30 groups, and when the differences are skewed.
@@ -132,7 +159,7 @@ Compare every model with the trivial baseline first: `experiment=exp_000_trivial
 To claim that a method is better, compare at least 5 seeds. Pass one file per seed on each side, and the report adds a table on how much the difference varies between seeds. Score the held-out test data once, at the very end:
 
 ```bash
-just predict --run runs/<date>/<time> --split test
+just predict --run runs/<run> --split test
 ```
 
 [docs/workflow.md](docs/workflow.md) shows both from start to finish.

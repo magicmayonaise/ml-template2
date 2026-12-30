@@ -21,6 +21,7 @@ just ci          # check, test, and train two small models
 
 - A small working multimodal model that handles missing modalities, with a training loop that supports fp16, bf16 and gradient accumulation.
 - One fixed place for the files of every library, both the ones it needs and the ones it writes. A test names every misplaced file.
+- One name for every run, on its folder, in Weights & Biases and on the files from Kaggle and Colab: `20261230-222530_exp001-baseline_kaggle_s42_48e0a4e`. The code builds and checks it.
 - Public datasets and pretrained models from Hugging Face, pinned to an exact commit.
 - Great Expectations rules that check raw data before any code uses it.
 - `rl/`, a separate project with PufferLib 4.0: a first environment in C (drive through a tube and reverse out), training, sweeps, ONNX export and Constellation.
@@ -100,7 +101,7 @@ my-project/
 │   ├── pipelines/         # Build, train, sweep, watch, export, Constellation
 │   └── tests/
 ├── runs/                  # One folder per run, ignored by git
-│   ├── <date>/<time>/     # Logs, model, predictions, wandb/
+│   ├── <run>/             # Logs, model, predictions, wandb/. The code builds the name
 │   └── rl/                # The same for rl/, and constellation/
 ├── scripts/               # Command-line entry points: train, predict, evaluate, data
 ├── specs/                 # Intent, specification and plan
@@ -113,7 +114,7 @@ my-project/
 │       │   ├── fusion/    # Combines the modalities
 │       │   └── heads/     # Task outputs
 │       ├── training/      # Loop, losses and callbacks
-│       ├── utils/         # Library folders, layout check, checkpoints, hashing, seeding
+│       ├── utils/         # Library folders, run names, layout check, checkpoints, hashing, seeding
 │       └── contracts.py   # Schemas for configs and data
 ├── tests/
 ├── AGENTS.md              # Rules for coding agents

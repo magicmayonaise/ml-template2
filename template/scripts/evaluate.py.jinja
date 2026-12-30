@@ -6,16 +6,18 @@ numeric column per metric, for any kind of task. If `y_true` and `y_pred` are cl
 macro-F1 is added. Training writes such a file for every run.
 
 python scripts/evaluate.py --group-col group_id \
-    --baseline-preds runs/A/predictions_val.jsonl --candidate-preds runs/B/predictions_val.jsonl
+    --baseline-preds runs/<run>/predictions_val.jsonl \
+    --candidate-preds runs/<other run>/predictions_val.jsonl
 
 To compare methods and not only two checkpoints, pass the files of several seeds on each side.
 They are paired by the seed in the provenance.json next to each file.
+
+The report is named after the labels of the two sides: reports/eval/<time>_mean-vs-gated.md
 """
 
 import argparse
 import io
 import json
-import os
 import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -41,6 +43,7 @@ from {{ package_name }}.eval.significance import (
     paired_test,
     seed_summary,
 )
+from {{ package_name }}.utils import naming
 
 NOT_METRICS = {"sample_id", "group_id", "y_true", "y_pred"}
 SEED_NOTE = (
@@ -97,7 +100,7 @@ def files_by_seed(paths: Sequence[Path], side: str) -> dict[int, Path]:
         if seed in files:
             raise ValueError(f"the {side} has seed {seed} twice: {files[seed]} and {path}")
         files[seed] = path
-        ignored = ("seed", "resume", "tracking")
+        ignored = ("name", "seed", "resume", "tracking")
         settings.append({key: value for key, value in config.items() if key not in ignored})
         first, last = settings[0], settings[-1]
         changed = sorted(key for key in first | last if first.get(key) != last.get(key))
@@ -193,9 +196,15 @@ def compare(
     return results, by_seed
 
 
-def label(paths: Sequence[Path]) -> str:
-    """Name one file, or the folder that several runs share."""
-    return Path(os.path.commonpath(paths)).as_posix()
+def side_label(paths: Sequence[Path]) -> str:
+    """The label of a side's runs, or the name of its file if that is not from a run."""
+    folder = paths[0].resolve().parent.name
+    return naming.RunName.parse(folder).label if naming.is_run_name(folder) else paths[0].stem
+
+
+def describe(paths: Sequence[Path]) -> str:
+    """Name one file, or say how many runs there are. The JSON file lists all of them."""
+    return paths[0].as_posix() if len(paths) == 1 else f"{side_label(paths)}, {len(paths)} runs"
 
 
 def render_report(
@@ -289,7 +298,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--alpha", type=float, default=0.05)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--alternative", choices=["two-sided", "greater"], default="two-sided")
-    parser.add_argument("--out-report", type=Path, help="default: reports/eval/<timestamp>.md")
+    parser.add_argument("--out-report", type=Path, help="default: named after both sides")
     return parser.parse_args(argv)
 
 
@@ -303,13 +312,16 @@ def main() -> None:
     results, by_seed = compare(runs, seeds, args)
     adjusted = holm_adjust([result.p_value for result in results])
 
-    out = args.out_report or Path("reports/eval") / f"paired_{now:%Y%m%d-%H%M%S}.md"
-    baseline, candidate = label(args.baseline_preds), label(args.candidate_preds)
+    sides = f"{side_label(args.baseline_preds)}-vs-{side_label(args.candidate_preds)}"
+    out = args.out_report or Path("reports/eval") / f"{now:%Y%m%d-%H%M%S}_{sides}.md"
+    baseline, candidate = describe(args.baseline_preds), describe(args.candidate_preds)
     report = render_report(results, adjusted, by_seed, baseline, candidate, now.isoformat())
     summary = {
         "created_at": now.isoformat(),
         "baseline": baseline,
         "candidate": candidate,
+        "baseline_files": [path.as_posix() for path in args.baseline_preds],
+        "candidate_files": [path.as_posix() for path in args.candidate_preds],
         "group_col": args.group_col,
         "results": [
             {**result.model_dump(mode="json"), "p_adjusted": p, "is_significant": p < args.alpha}

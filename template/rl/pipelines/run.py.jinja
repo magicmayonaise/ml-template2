@@ -7,8 +7,10 @@ one place:
 rl/envs/<env>/              the environment, in C
 rl/configs/<env>.ini        its settings
 .cache/pufferlib/<commit>/  PufferLib's source and builds. Safe to delete
-runs/rl/<date>/<time>/      one run: logs/, checkpoints/, wandb/, run.json and policy.onnx
+runs/rl/<run>/              one run: logs/, checkpoints/, wandb/, run.json and policy.onnx
 runs/rl/constellation/      the data that Constellation shows
+
+`<run>` is a name like the ones in runs/, from the main project's utils/naming.py.
 """
 
 import argparse
@@ -24,12 +26,16 @@ import tarfile
 import tomllib
 import urllib.request
 from collections.abc import Sequence
+from configparser import ConfigParser
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 RL = Path(__file__).resolve().parents[1]
 ROOT = RL.parent
+sys.path.insert(0, str(ROOT / "src"))
+from {{ package_name }}.utils.naming import RunName, label_of, new_name  # noqa: E402
+
 RUNS = ROOT / "runs" / "rl"
 PINS = tomllib.loads((RL / "configs" / "pufferlib.toml").read_text(encoding="utf-8"))
 PATCH = RL / "patches" / "pufferlib-4.0.patch"
@@ -60,6 +66,7 @@ def tool_env(run_dir: Path | None = None) -> dict[str, str]:
         env.setdefault(f"WANDB_{kind.upper()}_DIR", str(ROOT / ".cache" / "wandb" / kind))
     if run_dir is not None:
         env["WANDB_DIR"] = str(run_dir)
+        env["RUN_NAME"] = run_dir.name
     return env
 
 
@@ -122,9 +129,20 @@ def build(name: str, device: str) -> None:
 # --- Runs ---
 
 
-def new_run_dir() -> Path:
-    now = datetime.now()
-    run_dir = RUNS / f"{now:%Y-%m-%d}" / f"{now:%H-%M-%S}"
+def seed_of(name: str, extra: Sequence[str]) -> int:
+    """The training seed, from the options, the environment's settings or PufferLib's defaults."""
+    for i, option in reversed(list(enumerate(extra))):
+        key, _, value = option.partition("=")
+        if key == "--train.seed":
+            return int(value or extra[i + 1])
+    ini = ConfigParser()
+    ini.read([SOURCE / "config" / "default.ini", RL / "configs" / f"{name}.ini"])
+    return ini.getint("train", "seed")
+
+
+def new_run_dir(name: str, extra: Sequence[str]) -> Path:
+    """Create the folder of a new run. It fails if the folder exists, so no run is overwritten."""
+    run_dir = RUNS / str(new_name(label_of(name), seed_of(name, extra)))
     run_dir.mkdir(parents=True)
     return run_dir
 
@@ -139,6 +157,7 @@ def record(run_dir: Path, name: str, device: str, command: Sequence[str]) -> Non
     """Write what is needed to repeat the run."""
     status = git("status", "--porcelain")
     facts = {
+        "run_name": run_dir.name,
         "env": name,
         "device": device,
         "command": list(command),
@@ -166,7 +185,7 @@ def puffer(
 
 def train(name: str, device: str, extra: Sequence[str], track: bool) -> Path:
     build(name, device)
-    run_dir = new_run_dir()
+    run_dir = new_run_dir(name, extra)
     puffer("train", name, device, run_dir, extra, track)
     print(f"run_dir: {run_dir.relative_to(ROOT)}")
     return run_dir
@@ -175,7 +194,7 @@ def train(name: str, device: str, extra: Sequence[str], track: bool) -> Path:
 def sweep(name: str, device: str, extra: Sequence[str], track: bool) -> Path:
     """Try several settings. The count is explicit: PufferLib cannot count GPUs on WSL or a CPU."""
     build(name, device)
-    run_dir = new_run_dir()
+    run_dir = new_run_dir(name, extra)
     puffer("sweep", name, device, run_dir, ["--sweep.gpus", "1", *extra], track)
     print(f"run_dir: {run_dir.relative_to(ROOT)}")
     return run_dir
@@ -186,7 +205,7 @@ def newest_checkpoint(run_dir: Path | None) -> Path:
     found = list(folder.glob("**/checkpoints/*/*/*.bin"))
     if not found:
         raise SystemExit(f"no checkpoint in {folder}: train first with `just rl-train`")
-    return max(found, key=lambda path: (path.parent.name, path.name))
+    return max(found, key=lambda path: (RunName.parse(path.parent.name).time, path.name))
 
 
 def watch(name: str, device: str, run_dir: Path | None) -> None:
@@ -292,7 +311,7 @@ def export(run_dir: Path | None) -> Path:
 def constellation(open_window: bool) -> None:
     """Collect the logs of all runs in one folder, prepare them, and show them."""
     fetch()
-    logs = [path for path in RUNS.glob("*/*/logs/*/*.json") if STAGE not in path.parents]
+    logs = [path for path in RUNS.glob("*/logs/*/*.json") if STAGE not in path.parents]
     points = sum(len(json.loads(p.read_text(encoding="utf-8"))["metrics"]["uptime"]) for p in logs)
     if points < POINTS_NEEDED:
         raise SystemExit(
@@ -301,7 +320,7 @@ def constellation(open_window: bool) -> None:
         )
     shutil.rmtree(STAGE, ignore_errors=True)  # only links and derived data
     for log in logs:
-        link = STAGE / "logs" / log.parent.name / f"{log.parents[2].name}-{log.name}"
+        link = STAGE / "logs" / log.parent.name / log.name
         link.parent.mkdir(parents=True, exist_ok=True)
         link.symlink_to(log)
     data = STAGE / "resources" / "constellation"

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from {{ package_name }}.utils.layout import SPILLS, find_misplaced
+from {{ package_name }}.utils.naming import EXAMPLE
 from {{ package_name }}.utils.paths import CACHE, LIBRARY_FOLDERS, ROOT
 
 pytestmark = pytest.mark.unit
@@ -29,6 +30,12 @@ def test_every_file_is_where_it_belongs() -> None:
         ("scripts/table.parquet", "data/"),
         ("docs/look.ipynb", "notebooks/"),
         ("stuff/x.txt", "not one of the project's folders"),
+        ("runs/mean/model.pt", "not named like a run"),
+        ("runs/2026-01-31/12-00-00/model.pt", "not named like a run"),
+        ("runs/model.pt", "belongs in the folder of its run"),
+{%- if include_rl %}
+        ("runs/rl/test/run.json", "not named like a run"),
+{%- endif %}
         ("notes.txt", "not one of the files of the main folder"),
     ],
 )
@@ -42,8 +49,14 @@ def test_misplaced_files_are_found(tmp_path: Path, path: str, home: str) -> None
 
 def test_generated_files_have_a_home(tmp_path: Path) -> None:
     for path in (
-        "runs/2026-01-31/12-00-00/wandb/run.wandb",
-        "runs/2026-01-31/12-00-00/model.pt",
+        f"runs/{EXAMPLE}/wandb/run.wandb",
+        f"runs/{EXAMPLE}_j3/model.pt",
+        "runs/smoke/report.md",
+        "runs/multirun.yaml",
+{%- if include_rl %}
+        f"runs/rl/{EXAMPLE}/policy.onnx",
+        "runs/rl/constellation/cache.json",
+{%- endif %}
         "data/raw/tubes/train.parquet",
         "data/curated/tubes/v1/train-00000.parquet",
         "reports/data_quality/tubes.md",
@@ -84,7 +97,7 @@ def test_tracked_files_go_to_the_run(tmp_path: Path) -> None:
         "from {{ package_name }}.contracts import TrackingSettings\n"
         "from {{ package_name }}.training.callbacks import build_callbacks\n"
         "tracking = TrackingSettings(backend='{{ experiment_tracker }}', enabled=True, project='x')\n"
-        "[c.on_end({}) for c in build_callbacks(tracking, Path(sys.argv[1]), {})]"
+        "[c.on_end({}) for c in build_callbacks(tracking, Path(sys.argv[1]), {}, 'x')]"
     )
     home, here, run = (tmp_path / name for name in ("home", "here", "run"))
     home.mkdir()

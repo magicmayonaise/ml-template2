@@ -12,6 +12,7 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 
+from {{ package_name }}.utils.naming import EXAMPLE, is_run_name
 from {{ package_name }}.utils.paths import ROOT
 
 FOLDERS = frozenset(
@@ -85,17 +86,26 @@ ROOT_FILES = frozenset(
 
 # Folders and files that libraries create wherever you happen to be, and where they belong.
 SPILLS = {
-    "artifacts": "runs/<date>/<time>/ (Weights & Biases downloads)",
+    "artifacts": "runs/<run>/ (Weights & Biases downloads)",
     "cache.json": "runs/rl/constellation/ (Constellation)",
-    "checkpoints": "runs/<date>/<time>/",
+    "checkpoints": "runs/<run>/",
     "great_expectations": "data/expectations/ and reports/data_quality/ (Great Expectations)",
     "gx": "data/expectations/ and reports/data_quality/ (Great Expectations)",
-    "logs": "runs/<date>/<time>/",
-    "mlruns": "runs/<date>/<time>/ (MLflow)",
-    "multirun": "runs/multirun/ (Hydra)",
-    "outputs": "runs/<date>/<time>/ (Hydra)",
-    "wandb": "runs/<date>/<time>/wandb/ (Weights & Biases)",
+    "logs": "runs/<run>/",
+    "mlruns": "runs/<run>/ (MLflow)",
+    "multirun": "runs/<run>/ (Hydra)",
+    "outputs": "runs/<run>/ (Hydra)",
+    "wandb": "runs/<run>/wandb/ (Weights & Biases)",
 }
+
+# In runs/, every folder has the name of a run. Only these are different.
+RUN_FOLDERS = {
+    "runs": {"smoke"{% if include_rl %}, "rl"{% endif %}},
+{%- if include_rl %}
+    "runs/rl": {"constellation"},
+{%- endif %}
+}
+RUN_FILES = frozenset({".DS_Store", ".gitkeep", "multirun.yaml"})  # Hydra writes the last one
 
 RUNS = ("runs", "deploy", "tests/fixtures")
 DATA = ("data", "runs", "tests/fixtures")
@@ -131,9 +141,20 @@ def _files(root: Path) -> Iterator[PurePosixPath]:
         yield from (here / name for name in files)
 
 
+def _misnamed_runs(root: Path) -> Iterator[str]:
+    for parent, others in RUN_FOLDERS.items():
+        for path in (root / parent).glob("*"):
+            where = path.relative_to(root).as_posix()
+            if path.is_file():
+                if path.name not in RUN_FILES:
+                    yield f"{where} belongs in the folder of its run"
+            elif path.name not in others and not is_run_name(path.name):
+                yield f"{where}/ is not named like a run, for example {EXAMPLE}"
+
+
 def find_misplaced(root: Path = ROOT) -> list[str]:
     """Return one line per misplaced file or folder, saying where it belongs."""
-    problems: list[str] = []
+    problems = list(_misnamed_runs(root))
     for path in _files(root):
         home = SPILLS.get(path.name)
         allowed = TYPES.get(path.suffix)

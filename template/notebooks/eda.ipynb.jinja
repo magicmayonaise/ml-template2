@@ -103,7 +103,7 @@
     "    axis.set_facecolor(BASE)\n",
     "figure.tight_layout()\n",
     "\n",
-    "path = ROOT / \"reports\" / \"eda\" / \"histograms.png\"\n",
+    "path = ROOT / \"reports\" / \"eda\" / f\"{DATA.parent.name}_histograms.png\"\n",
     "path.parent.mkdir(parents=True, exist_ok=True)\n",
     "figure.savefig(path, dpi=150)\n",
     "print(path.relative_to(ROOT))"

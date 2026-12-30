@@ -184,8 +184,16 @@ def predict(
     return records
 
 
-def run_experiment(cfg: RunConfig, run_dir: Path) -> dict[str, Any]:
-    """Train and evaluate one configuration, and write every artifact to `run_dir`."""
+def run_experiment(
+    cfg: RunConfig, run_dir: Path, *, name: str | None = None, overwrite: bool = False
+) -> dict[str, Any]:
+    """Train and evaluate one configuration, and write every artifact to `run_dir`.
+
+    `name` is the run's name in the tracker. Without one, it is the name of the folder.
+    """
+    if (run_dir / "provenance.json").exists() and not overwrite:
+        raise FileExistsError(f"{run_dir} already holds a run, which would be overwritten")
+    name = name or run_dir.name
     data, hardware = cfg.data, cfg.hardware
     device = resolve_device(hardware.device, hardware.amp)
     seed_everything(cfg.seed, cfg.determinism)
@@ -199,7 +207,7 @@ def run_experiment(cfg: RunConfig, run_dir: Path) -> dict[str, Any]:
     val_set = build_dataset(data, "val", registry)
     model = build_model(cfg)
     resume = Path(cfg.resume) if cfg.resume else None
-    callbacks = build_callbacks(cfg.tracking, run_dir, config)
+    callbacks = build_callbacks(cfg.tracking, run_dir, config, name)
 
     train_loader = build_loader(
         train_set,
@@ -234,6 +242,7 @@ def run_experiment(cfg: RunConfig, run_dir: Path) -> dict[str, Any]:
     torch.save(model.state_dict(), run_dir / "model.pt")
 
     summary: dict[str, Any] = {
+        "run_name": name,
         "steps": len(losses),
         "first_loss": losses[0] if losses else None,
         "final_loss": losses[-1] if losses else None,

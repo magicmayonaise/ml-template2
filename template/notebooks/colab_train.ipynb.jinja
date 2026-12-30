@@ -28,6 +28,7 @@
     "from google.colab import userdata\n",
     "\n",
     "FOLDER = \"/content\"\n",
+    "os.environ[\"RUN_PLATFORM\"] = \"colab\"  # part of every run's name\n",
     "for name in (\"GITHUB_TOKEN\", \"WANDB_API_KEY\", \"HF_TOKEN\"):\n",
     "    try:\n",
     "        os.environ[name] = userdata.get(name)\n",
@@ -121,7 +122,7 @@
    "id": "7",
    "metadata": {},
    "source": [
-    "Colab deletes everything when the session ends. The next two cells download one file. Unpack it in your project, and every file is in its place."
+    "Colab deletes everything when the session ends. The next two cells download one zip file per run, named like the run. Unpack it in your project, and every file is in its place."
    ]
   },
   {
@@ -131,14 +132,8 @@
    "metadata": {},
    "outputs": [],
    "source": [
-    "# Pack the runs and reports into one file to download.\n",
-    "import shutil\n",
-    "\n",
-    "results = Path(\"/content\") / \"{{ project_slug }}-results\"\n",
-    "staging = Path(\"/tmp/results\")\n",
-    "for folder in (\"runs\", \"reports\"):\n",
-    "    shutil.copytree(project / folder, staging / folder, dirs_exist_ok=True)\n",
-    "print(shutil.make_archive(str(results), \"zip\", staging))"
+    "# Pack each run into one file with the run's name.\n",
+    "!uv run python scripts/pack_runs.py --out /content/results"
    ]
   },
   {
@@ -150,7 +145,8 @@
    "source": [
     "from google.colab import files\n",
     "\n",
-    "files.download(f\"{results}.zip\")"
+    "for path in sorted(Path(\"/content/results\").glob(\"*.zip\")):\n",
+    "    files.download(str(path))"
    ]
   }
  ],

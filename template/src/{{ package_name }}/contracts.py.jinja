@@ -112,6 +112,7 @@ class StorageSettings(_Contract):
 class RunConfig(_Contract):
     """Everything `scripts/train.py` accepts."""
 
+    name: str | None = None
     seed: NonNegativeInt
     determinism: Determinism
     resume: str | None = None
