@@ -142,6 +142,10 @@ def test_answers_render_valid_files(tmp_path: Path, answers: dict[str, str]) -> 
 
 def check_notebook(notebook: dict, name: str) -> None:
     """Notebooks are committed without outputs, and their code has to be valid."""
+    # nbstripout numbers the cells. Other names would make the first commit of a project fail.
+    assert [cell["id"] for cell in notebook["cells"]] == [
+        str(number) for number in range(len(notebook["cells"]))
+    ], name
     for cell in notebook["cells"]:
         if cell["cell_type"] != "code":
             continue
