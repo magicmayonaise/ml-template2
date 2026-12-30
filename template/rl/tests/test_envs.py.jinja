@@ -65,4 +65,4 @@ def test_train_and_export(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> No
     assert {path.name for path in folder.iterdir()} == {"checkpoints", "logs", "run.json", "wandb"}
     facts = json.loads((folder / "run.json").read_text(encoding="utf-8"))
     assert facts["pufferlib_commit"] == run.PINS["commit"]
-    assert run.export(folder) == folder / "policy.onnx"
+    assert run.export(folder.relative_to(tmp_path)) == folder / "policy.onnx"

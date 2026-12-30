@@ -182,7 +182,7 @@ def sweep(name: str, device: str, extra: Sequence[str], track: bool) -> Path:
 
 
 def newest_checkpoint(run_dir: Path | None) -> Path:
-    folder = run_dir.resolve() if run_dir else RUNS
+    folder = ROOT / run_dir if run_dir else RUNS  # the recipes run inside rl/
     found = list(folder.glob("**/checkpoints/*/*/*.bin"))
     if not found:
         raise SystemExit(f"no checkpoint in {folder}: train first with `just rl-train`")
