@@ -1,0 +1,125 @@
+{
+ "cells": [
+  {
+   "cell_type": "markdown",
+   "id": "cell-00",
+   "metadata": {},
+   "source": [
+    "# Explore a dataset\n",
+    "\n",
+    "Works on any machine after `just setup`, and on Camber after `camber_start.ipynb`. Choose the project's own kernel, from `.venv`.\n",
+    "\n",
+    "Without your own file, it shows a small made-up table."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "cell-01",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "import matplotlib.pyplot as plt\n",
+    "import numpy as np\n",
+    "import pandas as pd\n",
+    "\n",
+    "from {{ package_name }}.data import quality\n",
+    "from {{ package_name }}.utils.paths import ROOT\n",
+    "\n",
+    "DATA = ROOT / \"data\" / \"raw\" / \"tubes\" / \"train.parquet\"  # from `just fetch-data`\n",
+    "RULES = ROOT / \"data\" / \"expectations\" / \"example.yaml\"\n",
+    "\n",
+    "if DATA.exists():\n",
+    "    table = quality.read_table(DATA)\n",
+    "else:\n",
+    "    random = np.random.default_rng(0)\n",
+    "    table = pd.DataFrame(\n",
+    "        {\n",
+    "            \"sample_id\": [f\"s{i}\" for i in range(400)],\n",
+    "            \"group_id\": [f\"tube-{i // 20:02d}\" for i in range(400)],\n",
+    "            \"distance\": np.tile(np.linspace(0, 30, 20), 20),\n",
+    "            \"brightness\": random.normal(120, 20, 400).clip(0, 255),\n",
+    "        }\n",
+    "    )\n",
+    "table.head()"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "cell-02",
+   "metadata": {},
+   "source": [
+    "## Is the data sound?"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "cell-03",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "results = quality.check_table(table, quality.load_rules(RULES))\n",
+    "pd.DataFrame([result.model_dump() for result in results])"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "cell-04",
+   "metadata": {},
+   "source": [
+    "## How many independent groups are there?\n",
+    "\n",
+    "The number of groups decides how sure a result can be, not the number of samples."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "cell-05",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "groups = table.groupby(\"group_id\").size()\n",
+    "print(f\"{len(table)} samples in {len(groups)} groups\")\n",
+    "table.describe().T"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "cell-06",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "BLUE, TEXT, BASE = \"#1e66f5\", \"#4c4f69\", \"#eff1f5\"  # Catppuccin Latte\n",
+    "\n",
+    "numbers = list(table.select_dtypes(\"number\"))[:4]\n",
+    "figure, axes = plt.subplots(1, len(numbers), figsize=(4 * len(numbers), 3), squeeze=False)\n",
+    "figure.set_facecolor(BASE)\n",
+    "for axis, name in zip(axes[0], numbers, strict=True):\n",
+    "    axis.hist(table[name].dropna(), bins=30, color=BLUE)\n",
+    "    axis.set_title(name, color=TEXT)\n",
+    "    axis.set_facecolor(BASE)\n",
+    "figure.tight_layout()\n",
+    "\n",
+    "path = ROOT / \"reports\" / \"eda\" / \"histograms.png\"\n",
+    "path.parent.mkdir(parents=True, exist_ok=True)\n",
+    "figure.savefig(path, dpi=150)\n",
+    "print(path.relative_to(ROOT))"
+   ]
+  }
+ ],
+ "metadata": {
+  "kernelspec": {
+   "display_name": "Python 3",
+   "language": "python",
+   "name": "python3"
+  },
+  "language_info": {
+   "name": "python"
+  }
+ },
+ "nbformat": 4,
+ "nbformat_minor": 5
+}

@@ -1,0 +1,70 @@
+# Platforms
+
+Where to run what, and how to set each place up. Every platform builds the project's own environment from `uv.lock`, so results stay comparable.
+
+| Place | Use it for | Start with |
+| --- | --- | --- |
+| Your PC (WSL) | Everything{% if include_rl %}, and Constellation, which needs a window{% endif %} | `just setup-gpu` |
+| Kaggle, GPU T4 | Longer training | `notebooks/kaggle_train.ipynb` |
+| Google Colab, GPU T4 | Longer training | `notebooks/colab_train.ipynb` |
+| Camber, CPU | Exploring data | `notebooks/camber_start.ipynb`, then `notebooks/eda.ipynb` |
+
+> **Data rule:** only public or made-up data goes to Kaggle, Colab, Camber or Weights & Biases until Aule agrees otherwise. Weights & Biases is offline by default, so runs stay in `runs/`.
+
+## Make a GitHub key for the notebooks
+
+This repository is private, so the notebooks need a key that can only read it.
+
+1. On GitHub, open **Settings**, **Developer settings**, **Personal access tokens**, **Fine-grained tokens**.
+2. Click **Generate new token**.
+3. Name it `{{ project_slug }}-notebooks`, and let it expire after 90 days or less.
+4. Under **Repository access**, choose **Only select repositories** and pick `{{ project_slug }}`.
+5. Under **Permissions**, add **Contents** with **Read-only**.
+6. Generate it, and copy it straight into the platform's secrets as `GITHUB_TOKEN`. GitHub shows it once.
+
+## Where keys live
+
+| Place | Keys |
+| --- | --- |
+| Your PC | `uv run hf auth login` and `uv run wandb login`. Both save in your home folder, not in the project |
+| Kaggle | **Add-ons**, **Secrets** |
+| Colab | The key symbol on the left |
+| Camber | Typed into the notebook, never saved |
+
+## Kaggle
+
+1. Upload `notebooks/kaggle_train.ipynb` with **File**, **Import Notebook**.
+2. Choose **GPU T4 x2** as the accelerator. The **P100 does not work**: PyTorch 2.16 no longer supports it. The training uses one of the two T4s.
+3. Switch **Internet** on.
+4. Add the secrets, and run all cells.
+5. Download the results from **Output**, and unpack them in your project folder.
+
+## Google Colab
+
+1. Open `notebooks/colab_train.ipynb` with **File**, **Upload notebook**.
+2. Choose **T4 GPU** under **Runtime**, **Change runtime type**.
+3. Add the secrets, and run all cells.
+4. Unpack the downloaded results in your project folder. Colab deletes its copy when the session ends.
+
+## Camber
+
+1. Start a notebook on **MICRO** (2 CPUs, 8 GB) or **XXSMALL** (4 CPUs, 16 GB).
+2. Upload and run `notebooks/camber_start.ipynb` once.
+3. Open `notebooks/eda.ipynb` in the project folder, and choose the kernel `{{ project_slug }}`.
+4. Stop the machine when you are done. The free plan has 5 CPU hours a month, as of December 2026.
+{%- if include_rl %}
+
+## PufferLib on your PC
+
+PufferLib runs on Linux and WSL, on an Intel or AMD processor. Install the compiler once:
+
+```bash
+sudo apt update
+sudo apt install clang g++ libomp-dev libgl-dev
+just rl-setup
+```
+
+`libgl-dev` is only for the windows of `just rl-watch` and `just rl-constellation`.
+
+Small environments such as `pipe_nav` train in under a minute on a CPU. To train on an NVIDIA GPU, also install `ccache` and NVIDIA's CUDA Toolkit 13, which brings the compiler `nvcc`, then run `just rl-setup-gpu`. The GPU build has not been tested in this template yet.
+{%- endif %}
