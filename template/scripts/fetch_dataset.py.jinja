@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: {{ license }}
+"""Download a public dataset from the Hugging Face Hub into data/raw/<name>/.
+
+python scripts/fetch_dataset.py <owner>/<dataset> --revision <commit> --name tubes
+
+The commit is on the dataset's page, under Files and versions, History.
+"""
+
+import argparse
+from collections.abc import Sequence
+
+from {{ package_name }}.data.hub import fetch_dataset
+from {{ package_name }}.utils.paths import ROOT
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Download a dataset from the Hugging Face Hub.")
+    parser.add_argument("repo_id", help="<owner>/<dataset>")
+    parser.add_argument("--revision", required=True, help="full commit hash")
+    parser.add_argument("--split", default="train")
+    parser.add_argument("--name", help="folder in data/raw/. Default: the dataset's name")
+    args = parser.parse_args(argv)
+    name = args.name or args.repo_id.split("/")[-1].lower()
+    path = fetch_dataset(args.repo_id, args.revision, args.split, ROOT / "data" / "raw" / name)
+    print(f"saved {path.relative_to(ROOT)}")
+    print("Next: record its license in data/manifests/licenses.yaml, and write its rules in")
+    print(f"data/expectations/{name}.yaml, then run `just check-data`.")
+
+
+if __name__ == "__main__":
+    main()

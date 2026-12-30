@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: {{ license }}
+"""Check raw data against its rules, before you build anything from it.
+
+python scripts/check_data.py data/raw/tubes/train.parquet --rules data/expectations/tubes.yaml
+
+Writes a report to reports/data_quality/. The exit status is 1 if a rule fails.
+"""
+
+import argparse
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+from {{ package_name }}.data import quality
+from {{ package_name }}.utils.paths import ROOT
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Check raw data with Great Expectations.")
+    parser.add_argument("data", type=Path, help="Parquet, CSV or JSON Lines file")
+    parser.add_argument("--rules", type=Path, required=True, help="file in data/expectations/")
+    parser.add_argument("--report-dir", type=Path, default=ROOT / "reports" / "data_quality")
+    args = parser.parse_args(argv)
+
+    table = quality.read_table(args.data)
+    results = quality.check_table(table, quality.load_rules(args.rules))
+    report = quality.write_report(args.rules.stem, len(table), results, args.report_dir)
+    failed = [result for result in results if not result.passed]
+    for result in failed:
+        print(f"FAILED {result.rule}: {result.detail}")
+    print(f"{len(results) - len(failed)} of {len(results)} rules passed. Report: {report}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

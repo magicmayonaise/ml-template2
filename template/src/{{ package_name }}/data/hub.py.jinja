@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: {{ license }}
+"""Download public datasets from the Hugging Face Hub into `data/raw/`."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import UTC, datetime
+from pathlib import Path
+
+from datasets import Dataset, load_dataset
+
+
+def fetch_dataset(repo_id: str, revision: str, split: str, folder: Path) -> Path:
+    """Save one split as Parquet, with a note on where it came from. Return the file.
+
+    `revision` is a commit, not a branch: a branch moves, and the data would change unnoticed.
+    """
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError(f"revision must be a full commit hash of 40 characters, got {revision!r}")
+    data = load_dataset(repo_id, revision=revision, split=split)
+    if not isinstance(data, Dataset):
+        raise TypeError(f"split {split!r} is not a single table")
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{re.sub(r'[^a-zA-Z0-9]+', '-', split).strip('-')}.parquet"
+    data.to_parquet(str(path))
+    source = {
+        "repo_id": repo_id,
+        "revision": revision,
+        "split": split,
+        "rows": len(data),
+        "fetched_at": datetime.now(UTC).isoformat(),
+    }
+    note = path.with_suffix(".source.json")
+    note.write_text(json.dumps(source, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return path
