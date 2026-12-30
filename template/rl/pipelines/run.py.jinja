@@ -1,0 +1,388 @@
+# SPDX-License-Identifier: {{ license }}
+"""Build PufferLib with your environments, train, export policies, and open Constellation.
+
+Run from the project root with `just rl-train` and the other `rl-` recipes. Each kind of file has
+one place:
+
+rl/envs/<env>/              the environment, in C
+rl/configs/<env>.ini        its settings
+.cache/pufferlib/<commit>/  PufferLib's source and builds. Safe to delete
+runs/rl/<date>/<time>/      one run: logs/, checkpoints/, wandb/, run.json and policy.onnx
+runs/rl/constellation/      the data that Constellation shows
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tomllib
+import urllib.request
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+RL = Path(__file__).resolve().parents[1]
+ROOT = RL.parent
+RUNS = ROOT / "runs" / "rl"
+PINS = tomllib.loads((RL / "configs" / "pufferlib.toml").read_text(encoding="utf-8"))
+PATCH = RL / "patches" / "pufferlib-4.0.patch"
+PATCH_ID = hashlib.sha256(PATCH.read_bytes()).hexdigest()[:8]
+SOURCE = ROOT / ".cache" / "pufferlib" / f"{PINS['commit'][:12]}-{PATCH_ID}"
+STAGE = RUNS / "constellation"
+POINTS_NEEDED = 31  # Constellation's t-SNE map fails with fewer
+
+
+def environments() -> list[str]:
+    return sorted(path.parent.name for path in (RL / "envs").glob("*/binding.c"))
+
+
+def sh(command: Sequence[str | Path], cwd: Path, env: dict[str, str] | None = None) -> None:
+    subprocess.run([str(part) for part in command], cwd=cwd, env=env, check=True)
+
+
+def tool_env(run_dir: Path | None = None) -> dict[str, str]:
+    """This Python first on the PATH, PufferLib importable, and W&B's files in their places."""
+    env = dict(os.environ)
+    env["PATH"] = os.pathsep.join([str(Path(sys.executable).parent), env.get("PATH", "")])
+    env["PYTHONPATH"] = str(SOURCE)
+    env["CCACHE_DIR"] = str(ROOT / ".cache" / "ccache")
+    env.setdefault("OMP_NUM_THREADS", "1")  # policies are so small that more threads are slower
+    env.setdefault("WANDB_MODE", "offline")
+    env.setdefault("WANDB_ERROR_REPORTING", "false")
+    for kind in ("cache", "config", "data"):
+        env.setdefault(f"WANDB_{kind.upper()}_DIR", str(ROOT / ".cache" / "wandb" / kind))
+    if run_dir is not None:
+        env["WANDB_DIR"] = str(run_dir)
+    return env
+
+
+# --- Download and build ---
+
+
+def fetch() -> None:
+    """Download and patch PufferLib at the pinned commit, and raylib with the pinned checksum."""
+    if not (SOURCE / "build.sh").is_file():
+        partial = SOURCE.with_name(SOURCE.name + ".partial")
+        shutil.rmtree(partial, ignore_errors=True)
+        partial.mkdir(parents=True)
+        sh(["git", "init", "--quiet"], partial)
+        sh(["git", "fetch", "--quiet", "--depth=1", PINS["repository"], PINS["commit"]], partial)
+        sh(["git", "checkout", "--quiet", "FETCH_HEAD"], partial)
+        sh(["git", "apply", PATCH], partial)
+        partial.rename(SOURCE)
+    raylib = PINS["raylib"]
+    if not (SOURCE / raylib["folder"]).is_dir():
+        with urllib.request.urlopen(raylib["url"], timeout=60) as response:
+            archive = response.read()
+        digest = hashlib.sha256(archive).hexdigest()
+        if digest != raylib["sha256"]:
+            raise SystemExit(f"raylib has the checksum {digest}, not the one in pufferlib.toml")
+        path = SOURCE / "raylib.tar.gz"
+        path.write_bytes(archive)
+        with tarfile.open(path) as tar:
+            tar.extractall(SOURCE, filter="data")
+        path.unlink()
+
+
+def build(name: str, device: str) -> None:
+    """Copy one environment into PufferLib's source and compile it, if anything changed."""
+    if platform.system() != "Linux" or platform.machine() != "x86_64":
+        raise SystemExit("PufferLib needs Linux on an Intel or AMD processor. WSL works.")
+    tools = ["clang", "g++"] + (["nvcc", "ccache"] if device == "cuda" else [])
+    missing = [tool for tool in tools if shutil.which(tool) is None]
+    if missing:
+        raise SystemExit(f"install {', '.join(missing)} first: see docs/platforms.md")
+    fetch()
+    files = [*sorted((RL / "envs" / name).iterdir()), RL / "configs" / f"{name}.ini"]
+    fingerprint = hashlib.sha256(f"{device} {sys.version}".encode())
+    for path in files:
+        fingerprint.update(path.name.encode() + path.read_bytes())
+    marker = SOURCE / "build" / "aule-build.json"
+    current = {"env": name, "sha256": fingerprint.hexdigest()}
+    if marker.is_file() and json.loads(marker.read_text(encoding="utf-8")) == current:
+        return
+    marker.unlink(missing_ok=True)
+    target = SOURCE / "ocean" / name
+    shutil.rmtree(target, ignore_errors=True)
+    shutil.copytree(RL / "envs" / name, target)
+    shutil.copy2(files[-1], SOURCE / "config" / f"{name}.ini")
+    # --float keeps 32-bit weights, which the PyTorch trainer and ONNX need.
+    sh(["bash", "build.sh", name, "--cpu" if device == "cpu" else "--float"], SOURCE, tool_env())
+    marker.parent.mkdir(exist_ok=True)
+    marker.write_text(json.dumps(current), encoding="utf-8")
+
+
+# --- Runs ---
+
+
+def new_run_dir() -> Path:
+    now = datetime.now()
+    run_dir = RUNS / f"{now:%Y-%m-%d}" / f"{now:%H-%M-%S}"
+    run_dir.mkdir(parents=True)
+    return run_dir
+
+
+def git(*arguments: str) -> str | None:
+    command = ["git", *arguments]
+    result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def record(run_dir: Path, name: str, device: str, command: Sequence[str]) -> None:
+    """Write what is needed to repeat the run."""
+    status = git("status", "--porcelain")
+    facts = {
+        "env": name,
+        "device": device,
+        "command": list(command),
+        "started_at": datetime.now(UTC).isoformat(),
+        "git": {"commit": git("rev-parse", "HEAD"), "dirty": status is None or bool(status)},
+        "pufferlib_commit": PINS["commit"],
+    }
+    (run_dir / "run.json").write_text(json.dumps(facts, indent=2) + "\n", encoding="utf-8")
+
+
+def puffer(
+    mode: str, name: str, device: str, run_dir: Path, extra: Sequence[str], track: bool = False
+) -> None:
+    """Run PufferLib's own command line inside the run folder."""
+    command = [sys.executable, "-m", "pufferlib.pufferl", mode, name, "--slowly"]
+    command += ["--log-dir", str(run_dir / "logs")]
+    command += ["--checkpoint-dir", str(run_dir / "checkpoints")]
+    if track:
+        command += ["--wandb", "--wandb-project", "{{ project_slug }}-rl"]
+    command += extra
+    if mode != "eval":
+        record(run_dir, name, device, command)
+    sh(command, run_dir, tool_env(run_dir))
+
+
+def train(name: str, device: str, extra: Sequence[str], track: bool) -> Path:
+    build(name, device)
+    run_dir = new_run_dir()
+    puffer("train", name, device, run_dir, extra, track)
+    print(f"run_dir: {run_dir.relative_to(ROOT)}")
+    return run_dir
+
+
+def sweep(name: str, device: str, extra: Sequence[str], track: bool) -> Path:
+    """Try several settings. The count is explicit: PufferLib cannot count GPUs on WSL or a CPU."""
+    build(name, device)
+    run_dir = new_run_dir()
+    puffer("sweep", name, device, run_dir, ["--sweep.gpus", "1", *extra], track)
+    print(f"run_dir: {run_dir.relative_to(ROOT)}")
+    return run_dir
+
+
+def newest_checkpoint(run_dir: Path | None) -> Path:
+    folder = run_dir.resolve() if run_dir else RUNS
+    found = list(folder.glob("**/checkpoints/*/*/*.bin"))
+    if not found:
+        raise SystemExit(f"no checkpoint in {folder}: train first with `just rl-train`")
+    return max(found, key=lambda path: (path.parent.name, path.name))
+
+
+def watch(name: str, device: str, run_dir: Path | None) -> None:
+    """Open a window that shows the newest policy driving. Escape closes it."""
+    build(name, device)
+    checkpoint = newest_checkpoint(run_dir)
+    extra = ["--load-model-path", str(checkpoint), *policy_flags(settings(checkpoint))]
+    puffer("eval", name, device, checkpoint.parents[3], [*extra, "--vec.total-agents", "1"])
+
+
+# --- Export ---
+
+
+def settings(checkpoint: Path) -> dict[str, Any]:
+    """The configuration a checkpoint was trained with, from the log of the same run."""
+    log = checkpoint.parents[3] / "logs" / checkpoint.parts[-3] / f"{checkpoint.parent.name}.json"
+    return json.loads(log.read_text(encoding="utf-8"))
+
+
+def policy_flags(config: dict[str, Any]) -> list[str]:
+    policy = config["policy"]
+    names = ("hidden_size", "num_layers")
+    return [text for n in names for text in (f"--policy.{n.replace('_', '-')}", str(policy[n]))]
+
+
+def interface(name: str) -> tuple[int, tuple[int, ...]]:
+    """Read the observation size and the choices per action from binding.c."""
+    text = (RL / "envs" / name / "binding.c").read_text(encoding="utf-8")
+    obs = re.search(r"#define OBS_SIZE (\d+)", text)
+    actions = re.search(r"#define ACT_SIZES \{([\d, ]+)\}", text)
+    if obs is None or actions is None:
+        raise SystemExit(f"rl/envs/{name}/binding.c needs OBS_SIZE and ACT_SIZES as plain numbers")
+    return int(obs.group(1)), tuple(int(size) for size in actions.group(1).split(","))
+
+
+def export(run_dir: Path | None) -> Path:
+    """Write policy.onnx into the run folder, and check that it gives the same outputs."""
+    checkpoint = newest_checkpoint(run_dir)
+    config = settings(checkpoint)
+    fetch()
+    sys.path.insert(0, str(SOURCE))
+    import numpy as np
+    import onnxruntime
+    import torch
+    from pufferlib import models
+    from torch import Tensor, nn
+
+    obs_size, act_sizes = interface(config["env_name"])
+    kwargs = config["policy"]
+    parts = config["torch"]
+    policy = models.Policy(
+        getattr(models, parts["encoder"])(obs_size, kwargs["hidden_size"]),
+        getattr(models, parts["decoder"])(act_sizes, kwargs["hidden_size"]),
+        getattr(models, parts["network"])(**kwargs),
+    )
+    policy.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True))
+    state = policy.initial_state(1, "cpu")
+    if len(state) != 1:
+        raise SystemExit("the export supports networks with one state tensor, such as MinGRU")
+
+    class Step(nn.Module):
+        """One control step: observation and memory in, action scores and new memory out."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.policy = policy
+
+        def forward(self, obs: Tensor, memory: Tensor) -> tuple[Tensor, Tensor]:
+            logits, _, (memory,) = self.policy.forward_eval(obs, (memory,))
+            return (logits if isinstance(logits, Tensor) else torch.cat(logits, dim=1)), memory
+
+    step = Step().eval()
+    path = checkpoint.parents[3] / "policy.onnx"
+    torch.onnx.export(
+        step,
+        (torch.zeros(1, obs_size), state[0]),
+        path,
+        input_names=["obs", "memory"],
+        output_names=["logits", "next_memory"],
+        dynamo=True,
+        external_data=False,
+        verbose=False,
+    )
+    session = onnxruntime.InferenceSession(path, providers=["CPUExecutionProvider"])
+    generator = torch.Generator().manual_seed(0)
+    memory, memory_onnx, worst = state[0], state[0].numpy(), 0.0
+    with torch.no_grad():
+        for _ in range(100):
+            obs = 2 * torch.rand(1, obs_size, generator=generator) - 1
+            expected, memory = step(obs, memory)
+            found, memory_onnx = session.run(None, {"obs": obs.numpy(), "memory": memory_onnx})
+            worst = max(worst, float(np.abs(found - expected.numpy()).max()))
+    if worst > 1e-3:
+        path.unlink()
+        raise SystemExit(f"the ONNX file differs from PyTorch by {worst:.2g}, so it was deleted")
+    print(f"{path.relative_to(ROOT)}: actions {act_sizes}, largest difference {worst:.1g}")
+    return path
+
+
+# --- Constellation ---
+
+
+def constellation(open_window: bool) -> None:
+    """Collect the logs of all runs in one folder, prepare them, and show them."""
+    fetch()
+    logs = [path for path in RUNS.glob("*/*/logs/*/*.json") if STAGE not in path.parents]
+    points = sum(len(json.loads(p.read_text(encoding="utf-8"))["metrics"]["uptime"]) for p in logs)
+    if points < POINTS_NEEDED:
+        raise SystemExit(
+            f"Constellation needs {POINTS_NEEDED} points and the runs have {points}. Each run "
+            "gives up to 5: train more, or try many settings at once with `just rl-sweep`."
+        )
+    shutil.rmtree(STAGE, ignore_errors=True)  # only links and derived data
+    for log in logs:
+        link = STAGE / "logs" / log.parent.name / f"{log.parents[2].name}-{log.name}"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(log)
+    data = STAGE / "resources" / "constellation"
+    data.mkdir(parents=True)
+    for path in (SOURCE / "resources" / "constellation").iterdir():
+        if path.name != "experiments.json":  # PufferLib's own results
+            (data / path.name).symlink_to(path)
+    (STAGE / "resources" / "shared").symlink_to(SOURCE / "resources" / "shared")
+    sh([sys.executable, SOURCE / "constellation" / "cache_data.py", "--full"], STAGE, tool_env())
+    print(f"data: {(data / 'experiments.json').relative_to(ROOT)}")
+    if open_window:
+        if not (SOURCE / "seethestars").is_file():
+            sh(["bash", "build.sh", "constellation", "--fast"], SOURCE, tool_env())
+        sh([SOURCE / "seethestars"], STAGE)
+
+
+# --- Command line ---
+
+
+def default_device() -> str:
+    import torch
+
+    return "cuda" if torch.cuda.is_available() and shutil.which("nvcc") else "cpu"
+
+
+OPTIONS = ("--device", "--track", "--run", "--data-only", "--help")
+
+
+def split_options(argv: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Separate PufferLib's options, each with its value, from the ones defined here."""
+    ours: list[str] = []
+    theirs: list[str] = []
+    current = ours
+    for argument in argv:
+        if argument.startswith("--"):
+            current = ours if argument.split("=")[0] in OPTIONS else theirs
+            current.append(argument)
+        else:
+            current.append(argument)
+            current = ours  # an option takes one value
+    return ours, theirs
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Train reinforcement learning with PufferLib.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, text in (
+        ("build", "compile one environment"),
+        ("train", "train one policy. Extra options go to PufferLib"),
+        ("sweep", "try many settings. Extra options go to PufferLib"),
+        ("watch", "open a window with the newest policy"),
+    ):
+        command = commands.add_parser(name, help=text, allow_abbrev=False)
+        command.add_argument("env", nargs="?", default="pipe_nav", choices=environments())
+        command.add_argument("--device", choices=["cpu", "cuda"], help="default: cuda if possible")
+        if name in ("train", "sweep"):
+            command.add_argument("--track", action="store_true", help="also log to W&B")
+        if name == "watch":
+            command.add_argument("--run", type=Path, help="run folder. Default: the newest")
+    command = commands.add_parser("export", help="write policy.onnx into the run folder")
+    command.add_argument("--run", type=Path, help="run folder. Default: the newest")
+    command = commands.add_parser("constellation", help="show all runs in Constellation")
+    command.add_argument("--data-only", action="store_true", help="prepare the data, no window")
+
+    ours, extra = split_options(sys.argv[1:] if argv is None else argv)
+    args = parser.parse_args(ours)
+    if extra and args.command not in ("train", "sweep"):
+        parser.error(f"unknown options: {' '.join(extra)}")
+    if args.command == "export":
+        export(args.run)
+    elif args.command == "constellation":
+        constellation(open_window=not args.data_only)
+    else:
+        device = args.device or default_device()
+        if args.command == "build":
+            build(args.env, device)
+        elif args.command == "watch":
+            watch(args.env, device, args.run)
+        else:
+            {"train": train, "sweep": sweep}[args.command](args.env, device, extra, args.track)
+
+
+if __name__ == "__main__":
+    main()

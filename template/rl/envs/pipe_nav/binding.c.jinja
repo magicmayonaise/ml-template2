@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: {{ license }}
+// Connects PipeNav to PufferLib. `pipelines/run.py export` reads OBS_SIZE and ACT_SIZES here.
+#include "pipe_nav.h"
+#define OBS_SIZE 7
+#define NUM_ATNS 2
+#define ACT_SIZES {3, 3}
+#define OBS_TENSOR_T FloatTensor
+
+#define Env PipeNav
+#include "vecenv.h"
+
+_Static_assert(OBS_SIZE == PIPE_NAV_OBS, "OBS_SIZE does not match pipe_nav.h");
+
+void my_init(Env* env, Dict* kwargs) {
+    env->num_agents = 1;
+    env->tube_length = dict_get(kwargs, "tube_length")->value;
+    env->slip = dict_get(kwargs, "slip")->value;
+    env->max_steps = dict_get(kwargs, "max_steps")->value;
+    env->wall_cost = dict_get(kwargs, "wall_cost")->value;
+    env->time_cost = dict_get(kwargs, "time_cost")->value;
+    env->practice = dict_get(kwargs, "practice")->value;
+}
+
+void my_log(Log* log, Dict* out) {
+    dict_set(out, "perf", log->perf);
+    dict_set(out, "score", log->score);
+    dict_set(out, "episode_return", log->episode_return);
+    dict_set(out, "episode_length", log->episode_length);
+    dict_set(out, "wall_hits", log->wall_hits);
+}

@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: {{ license }}
+// Checks PipeNav without PufferLib. test_envs.py compiles and runs this file.
+#define PIPE_NAV_HEADLESS
+#include "pipe_nav.h"
+
+#include <stdio.h>
+
+#define CHECK(condition)                                                                           \
+    do {                                                                                           \
+        if (!(condition)) {                                                                        \
+            printf("line %d: %s\n", __LINE__, #condition);                                         \
+            return 1;                                                                              \
+        }                                                                                          \
+    } while (0)
+
+static float obs[PIPE_NAV_OBS], actions[2], reward, terminal;
+
+static PipeNav make(unsigned int seed, float slip) {
+    PipeNav env = {.observations = obs, .actions = actions, .rewards = &reward,
+        .terminals = &terminal, .num_agents = 1, .rng = seed, .tube_length = 30.0f,
+        .slip = slip, .max_steps = 300, .wall_cost = 1.0f, .time_cost = 0.002f};
+    c_reset(&env);
+    return env;
+}
+
+static void act(int drive, int steer) {
+    actions[0] = (float)(drive + 1);
+    actions[1] = (float)(steer + 1);
+}
+
+// Aim back at the middle. In reverse, both the drift and the steering are mirrored.
+static void steer_to_the_middle(const PipeNav* env) {
+    int drive = env->returning ? -1 : 1;
+    float error = -0.4f * env->y * (float)drive - env->heading;
+    int steer = error > 0.04f ? 1 : error < -0.04f ? -1 : 0;
+    act(drive, steer * drive);
+}
+
+int main(void) {
+    // A simple rule gets out again nearly every time, so the task is possible.
+    PipeNav env = make(1, 0.02f);
+    float total = 0.0f;
+    while (env.log.n < 200.0f) {
+        steer_to_the_middle(&env);
+        c_step(&env);
+        total += reward;
+        for (int i = 0; i < PIPE_NAV_OBS; i++) {
+            CHECK(obs[i] >= -1.5f && obs[i] <= 1.5f);
+        }
+    }
+    CHECK(env.log.perf / env.log.n > 0.95f);
+    CHECK(fabsf(total - env.log.episode_return) < 0.5f);
+
+    // Without steering it hits the wall, which ends the episode and costs a point.
+    env = make(2, 0.0f);
+    env.heading = 0.3f;
+    do {
+        act(1, 0);
+        c_step(&env);
+    } while (terminal == 0.0f);
+    CHECK(env.log.wall_hits == 1.0f && env.log.perf == 0.0f && reward < -0.9f);
+    CHECK(env.x == 0.0f && env.tick == 0); // the next episode has started
+
+    // It cannot leave through the entrance before it has reached the end.
+    env = make(3, 0.0f);
+    act(-1, 0);
+    c_step(&env);
+    CHECK(env.x == 0.0f && terminal == 0.0f);
+
+    // Standing still runs out of time and is not a success.
+    env = make(4, 0.0f);
+    act(0, 1);
+    for (int i = 0; i < 300; i++) {
+        c_step(&env);
+    }
+    CHECK(terminal == 1.0f && env.log.n == 1.0f && env.log.perf == 0.0f);
+
+    // The same seed gives the same episode.
+    PipeNav a = make(5, 0.02f);
+    for (int i = 0; i < 50; i++) {
+        act(1, i % 3 - 1);
+        c_step(&a);
+    }
+    PipeNav b = make(5, 0.02f);
+    for (int i = 0; i < 50; i++) {
+        act(1, i % 3 - 1);
+        c_step(&b);
+    }
+    CHECK(a.x == b.x && a.y == b.y && a.heading == b.heading);
+    return 0;
+}

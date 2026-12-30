@@ -1,0 +1,33 @@
+Two fixes for the pinned PufferLib commit. `pipelines/run.py` applies them after the download.
+
+1. `puffer sweep` stops at once with "Param match_enemy_model_path is not a dict", because the sweep
+   takes four of its own settings for parameters to search.
+2. `--wandb` calls wandb.util.generate_id, which Weights & Biases removed in 0.28.2.
+
+diff --git a/pufferlib/pufferl.py b/pufferlib/pufferl.py
+index 929c300..fa9fda4 100644
+--- a/pufferlib/pufferl.py
++++ b/pufferlib/pufferl.py
+@@ -194,7 +194,7 @@ def _train(env_name, args, sweep_obj=None, result_queue=None, verbose=False):
+     run_id = str(int(1000*time.time()))
+     if args['wandb']:
+         import wandb
+-        run_id = wandb.util.generate_id()
++        run_id = os.urandom(4).hex()
+         wandb.init(id=run_id, config=args,
+             project=args['wandb_project'], group=args['wandb_group'],
+             tags=[args['tag']] if args['tag'] is not None else [],
+diff --git a/pufferlib/sweep.py b/pufferlib/sweep.py
+index 36e27bf..8ace345 100644
+--- a/pufferlib/sweep.py
++++ b/pufferlib/sweep.py
+@@ -146,7 +146,8 @@ def _params_from_puffer_sweep(sweep_config, only_include=None):
+ 
+     for name, param in sweep_config.items():
+         if name in ('method', 'metric', 'metric_distribution', 'goal', 'downsample', 'use_gpu', 'prune_pareto',
+-                    'sweep_only', 'max_suggestion_cost', 'early_stop_quantile', 'gpus', 'max_runs'):
++                    'sweep_only', 'max_suggestion_cost', 'early_stop_quantile', 'gpus', 'max_runs',
++                    'match_enemy_model_path', 'match_num_games', 'match_enemy_hidden_size', 'match_enemy_num_layers'):
+             continue
+ 
+         assert isinstance(param, dict), f'Param {name} is not a dict'

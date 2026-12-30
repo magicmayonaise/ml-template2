@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: {{ license }}
+# A standalone uv project, like curation/. PufferLib needs a C compiler and its own packages, which
+# would otherwise reach every machine that only trains the main model.
+[project]
+name = "{{ project_slug }}-rl"
+version = "0.1.0"
+description = "Reinforcement learning environments for {{ project_slug }}."
+requires-python = ">={{ python_version }},<3.15"
+license = "{{ license }}"
+# PufferLib itself is not here: pipelines/run.py downloads the commit in configs/pufferlib.toml.
+# These are the packages it needs, plus ONNX for the export.
+dependencies = [
+  "gpytorch>=1.14",
+  "numpy>=2.0",
+  "onnx>=1.17",
+  "onnxruntime>=1.20",
+  "onnxscript>=0.3",
+  "pybind11>=3.0",
+  "rich>=13",
+  "rich-argparse>=1.7",
+  "scikit-learn>=1.7",
+  "scipy>=1.14",
+  "setuptools>=77",
+  "wandb>=0.19",
+]
+
+# The same PyTorch as in the main project.
+[project.optional-dependencies]
+cpu = ["torch>=2.16,<2.17"]
+cuda = ["torch>=2.16,<2.17"]
+
+[dependency-groups]
+dev = ["pytest>=8.3"]
+
+[tool.uv]
+package = false
+conflicts = [[{ extra = "cpu" }, { extra = "cuda" }]]
+# PufferLib's build script uses instructions that only Intel and AMD processors have.
+environments = [
+  "sys_platform == 'linux' and platform_machine == 'x86_64' and implementation_name == 'cpython'",
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+[tool.uv.sources]
+torch = [
+  { index = "pytorch-cpu", extra = "cpu" },
+  { index = "pytorch-cu132", extra = "cuda" },
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["pipelines"]
+markers = ["slow: downloads and compiles PufferLib, then trains for a few seconds"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py{{ python_version | replace('.', '') }}"
+src = ["pipelines"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]

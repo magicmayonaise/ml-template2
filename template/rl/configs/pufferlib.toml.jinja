@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: {{ license }}
+# The exact PufferLib that this project builds. Its 4.0 line is not on PyPI, and a normal install
+# leaves out the build script, the configs and Constellation, so `run.py` downloads the source.
+repository = "https://github.com/PufferAI/PufferLib"
+commit = "42f70d6932c30ac977736f861006809c50168ba9" # branch 4.0, August 20, 2026
+
+# PufferLib's build script would download raylib without checking it.
+[raylib]
+folder = "raylib-5.5_linux_amd64"
+url = "https://github.com/raysan5/raylib/releases/download/5.5/raylib-5.5_linux_amd64.tar.gz"
+sha256 = "3d95ef03d5b38dfa55c0a16ca122d382134b078f0e5b270b52fe7eae0549c000"
