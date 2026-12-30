@@ -5,6 +5,7 @@
 - [ ] **Data leakage:** `group_id` is the real independent unit, such as the person, document or video, and whole groups stay in one split.
 - [ ] **Data changes** come with a new manifest version. Existing shards are never edited.
 - [ ] **Ablations** include the table from `just evaluate`, with the number of groups and every note. Claims about a method, not a checkpoint, use at least 5 seeds, and the seed interval excludes 0.
+- [ ] **Logbook:** each new experiment has a page in `reports/logbook/` with its runs, result and decision, also when it failed.
 - [ ] **Test split:** scored once with `just predict`, after every choice was made on `val`.
 - [ ] **New datasets** have an entry in `data/manifests/licenses.yaml` that matches the real license.
 - [ ] **Shapes:** new model code is tested with full input and with a missing modality.

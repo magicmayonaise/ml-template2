@@ -1,0 +1,183 @@
+# SPDX-License-Identifier: {{ license }}
+"""Find files that are not where they belong. Run it with `just layout`; the tests run it too.
+
+The table under "What goes where" in the README describes the same rules. To add a folder on
+purpose, add it to `FOLDERS` here and to that table.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from collections.abc import Iterator
+from pathlib import Path, PurePosixPath
+
+from {{ package_name }}.utils.naming import EXAMPLE, is_page_name, is_run_name
+from {{ package_name }}.utils.paths import ROOT
+
+FOLDERS = frozenset(
+    {
+        "configs",
+        "data",
+        "docs",
+        "handoff",
+        "notebooks",
+        "reports",
+        "runs",
+        "scripts",
+        "specs",
+        "src",
+        "tests",
+{%- if include_curator %}
+        "curation",
+{%- endif %}
+{%- if include_edge_deploy %}
+        "deploy",
+{%- endif %}
+{%- if include_rl %}
+        "rl",
+{%- endif %}
+    }
+)
+
+# Caches, environments and settings of tools. Git ignores them, except .github.
+UNCHECKED = frozenset(
+    {
+        ".cache",
+        ".camber",
+        ".claude",
+        ".git",
+        ".github",
+        ".hypothesis",
+        ".idea",
+        ".import_linter_cache",
+        ".ipynb_checkpoints",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".venv",
+        ".vscode",
+        "__pycache__",
+    }
+)
+
+ROOT_FILES = frozenset(
+    {
+        ".copier-answers.yml",
+        ".DS_Store",
+        ".env",
+        ".env.example",
+        ".env.local",
+        ".git",  # a file in a git worktree
+        ".gitattributes",
+        ".gitignore",
+        ".pre-commit-config.yaml",
+        ".python-version",
+        "AGENTS.md",
+        "CLAUDE.local.md",
+        "CLAUDE.md",
+        "justfile",
+        "LICENSE",
+        "pyproject.toml",
+        "README.md",
+        "REVIEW.md",
+        "uv.lock",
+    }
+)
+
+# Folders and files that libraries create wherever you happen to be, and where they belong.
+SPILLS = {
+    "artifacts": "runs/<run>/ (Weights & Biases downloads)",
+    "cache.json": "runs/rl/constellation/ (Constellation)",
+    "checkpoints": "runs/<run>/",
+    "great_expectations": "data/expectations/ and reports/data_quality/ (Great Expectations)",
+    "gx": "data/expectations/ and reports/data_quality/ (Great Expectations)",
+    "logs": "runs/<run>/",
+    "mlruns": "runs/<run>/ (MLflow)",
+    "multirun": "runs/<run>/ (Hydra)",
+    "outputs": "runs/<run>/ (Hydra)",
+    "wandb": "runs/<run>/wandb/ (Weights & Biases)",
+}
+
+# In runs/, every folder has the name of a run. Only these are different.
+RUN_FOLDERS = {
+    "runs": {"smoke"{% if include_rl %}, "rl"{% endif %}},
+{%- if include_rl %}
+    "runs/rl": {"constellation"},
+{%- endif %}
+}
+RUN_FILES = frozenset({".DS_Store", ".gitkeep", "multirun.yaml"})  # Hydra writes the last one
+
+RUNS = ("runs", "deploy", "tests/fixtures")
+DATA = ("data", "runs", "tests/fixtures")
+TYPES = {
+    ".arrow": DATA,
+    ".bin": RUNS,
+    ".ckpt": RUNS,
+    ".csv": (*DATA, "reports"),
+    ".ini": ("rl/configs",),
+    ".ipynb": ("notebooks",),
+    ".jsonl": (*DATA, "reports"),
+    ".npy": DATA,
+    ".npz": DATA,
+    ".onnx": RUNS,
+    ".parquet": DATA,
+    ".pt": RUNS,
+    ".pth": RUNS,
+    ".safetensors": RUNS,
+    ".tar": DATA,
+}
+
+
+def _files(root: Path) -> Iterator[PurePosixPath]:
+    """List files, without looking inside runs, data and tool folders."""
+    for folder, names, files in os.walk(root):
+        here = PurePosixPath(Path(folder).relative_to(root).as_posix())
+        for name in list(names):
+            if name in SPILLS and here.parts[:1] not in (("runs",), ("data",)):
+                names.remove(name)
+                yield here / name
+            elif name in UNCHECKED or str(here / name) in ("runs", "data/raw"):
+                names.remove(name)
+        yield from (here / name for name in files)
+
+
+def _misnamed(root: Path) -> Iterator[str]:
+    for parent, others in RUN_FOLDERS.items():
+        for path in (root / parent).glob("*"):
+            where = path.relative_to(root).as_posix()
+            if path.is_file():
+                if path.name not in RUN_FILES:
+                    yield f"{where} belongs in the folder of its run"
+            elif path.name not in others and not is_run_name(path.name):
+                yield f"{where}/ is not named like a run, for example {EXAMPLE}"
+    for path in (root / "reports" / "logbook").glob("*"):
+        if path.name != ".gitkeep" and not is_page_name(path.name):
+            yield f"{path.relative_to(root).as_posix()} is not named by `just logbook new`"
+
+
+def find_misplaced(root: Path = ROOT) -> list[str]:
+    """Return one line per misplaced file or folder, saying where it belongs."""
+    problems = list(_misnamed(root))
+    for path in _files(root):
+        home = SPILLS.get(path.name)
+        allowed = TYPES.get(path.suffix)
+        if home is not None:
+            problems.append(f"{path} belongs in {home}")
+        elif len(path.parts) == 1:
+            if path.name not in ROOT_FILES:
+                problems.append(f"{path} is not one of the files of the main folder")
+        elif path.parts[0] not in FOLDERS:
+            problems.append(f"{path.parts[0]}/ is not one of the project's folders")
+        elif allowed and not any(path.is_relative_to(folder) for folder in allowed):
+            problems.append(f"{path} belongs in {' or '.join(f'{f}/' for f in allowed)}")
+    return sorted(set(problems))
+
+
+def main() -> int:
+    problems = find_misplaced()
+    print("\n".join(problems) or "Every file is where it belongs.")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

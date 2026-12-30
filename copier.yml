@@ -34,9 +34,10 @@ package_name:
       'or', 'pass', 'raise', 'return', 'try', 'while', 'with', 'yield'] %}
     That is a Python keyword.
     {% elif package_name in [
-      'configs', 'curation', 'data', 'deploy', 'huggingface_hub', 'hydra', 'hypothesis', 'json', 'mlflow',
-      'numpy', 'omegaconf', 'onnx', 'pandas', 'pandera', 'pyarrow', 'pydantic', 'pytest', 'random', 'ray',
-      'scripts', 'src', 'test', 'tests', 'torch', 'types', 'typing', 'wandb'] %}
+      'configs', 'curation', 'data', 'datasets', 'deploy', 'great_expectations', 'huggingface_hub', 'hydra',
+      'hypothesis', 'json', 'matplotlib', 'mlflow', 'notebooks',
+      'numpy', 'omegaconf', 'onnx', 'pandas', 'pandera', 'pufferlib', 'pyarrow', 'pydantic', 'pytest', 'random',
+      'ray', 'rl', 'scripts', 'src', 'test', 'tests', 'torch', 'transformers', 'types', 'typing', 'wandb'] %}
     That name would shadow a dependency, a standard-library module or a project folder.
     {% endif %}
 
@@ -88,6 +89,11 @@ include_hf_sync:
   help: Add Hugging Face Hub data sync?
   default: true
 
+include_rl:
+  type: bool
+  help: Add the isolated rl/ project with PufferLib and the pipe_nav environment?
+  default: true
+
 # Defining `_exclude` replaces Copier's defaults, so they are repeated first.
 # No trailing slashes: `/curation/` would skip the files but still create the folder.
 _exclude:
@@ -111,6 +117,10 @@ _exclude:
     /configs/storage/hf_hub.yaml
     /scripts/sync_hf.py
     {% endif %}
+  - |
+    {% if not include_rl %}
+    /rl
+    {% endif %}
 
 _message_after_copy: |
 
@@ -121,5 +131,6 @@ _message_after_copy: |
     just setup        (CPU or Apple Silicon; use `just setup-gpu` for NVIDIA)
     just ci           (check, test, and train two small models)
     git add -A        (commit uv.lock too: CI needs it)
+    docs/platforms.md (Kaggle, Colab and Camber)
 
   No `just`? Install it with: uv tool install rust-just

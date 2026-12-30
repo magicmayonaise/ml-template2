@@ -1,0 +1,185 @@
+# SPDX-License-Identifier: {{ license }}
+"""One name for each training run. Its folder, its tracker and its download all use it.
+
+20261230-222530_exp001-baseline_kaggle_s42_48e0a4e
+
+The parts are the start time in UTC, a label, the platform, the seed and the code version. A sweep
+adds a job number, such as `_j3`. `scripts/train.py` and `rl/pipelines/run.py` build the name, so
+nobody types it. `just layout` and the tests reject other folders in `runs/`.
+
+This module only uses the standard library, because `rl/` has its own environment.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from functools import cache
+from pathlib import Path
+
+from {{ package_name }}.utils.paths import ROOT
+
+PLATFORMS = ("local", "kaggle", "colab", "camber")
+EXAMPLE = "20261230-222530_exp001-baseline_local_s42_48e0a4e"
+LABEL = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+MAX_LABEL = 40
+# Two runs that differ only in these belong to one experiment: `just evaluate` pairs them by seed.
+NOT_SETTINGS = ("name", "seed", "resume", "tracking")
+_NAME = re.compile(
+    r"(?P<time>\d{8}-\d{6})_(?P<label>" + LABEL + r")_(?P<platform>" + "|".join(PLATFORMS) + ")"
+    r"_s(?P<seed>\d+)_(?P<code>[0-9a-f]{7}(?:-dirty)?|nogit)(?:_j(?P<job>\d+))?"
+)
+
+
+@dataclass(frozen=True)
+class RunName:
+    time: str
+    label: str
+    platform: str
+    seed: int
+    code: str
+    job: int | None = None
+
+    def __str__(self) -> str:
+        job = "" if self.job is None else f"_j{self.job}"
+        return f"{self.time}_{self.label}_{self.platform}_s{self.seed}_{self.code}{job}"
+
+    @classmethod
+    def parse(cls, text: str) -> RunName:
+        """Split a name into its parts. Raise ValueError if it does not fit."""
+        found = _NAME.fullmatch(text)
+        if found is None:
+            raise ValueError(f"{text!r} is not a run name, such as {EXAMPLE}")
+        try:
+            datetime.strptime(found["time"], "%Y%m%d-%H%M%S")
+        except ValueError:
+            raise ValueError(f"{text!r} does not start with a real date and time") from None
+        return cls(
+            time=found["time"],
+            label=found["label"],
+            platform=found["platform"],
+            seed=int(found["seed"]),
+            code=found["code"],
+            job=None if found["job"] is None else int(found["job"]),
+        )
+
+
+@dataclass(frozen=True)
+class Labels:
+    """How a tracker sorts a run. `name` is the run name, and `group` joins the seeds."""
+
+    name: str
+    group: str
+    job_type: str = "train"
+    tags: tuple[str, ...] = ()
+
+
+def group_of(label: str | None, settings: object) -> str:
+    """The label and a short code for the settings, such as gated-3fa9c1.
+
+    Runs with the same settings get the same group, whatever their seed. A changed learning rate
+    gives another code, so the runs of different settings are never averaged by accident.
+    """
+    if isinstance(settings, Mapping):
+        settings = {key: value for key, value in settings.items() if key not in NOT_SETTINGS}
+    text = json.dumps(settings, sort_keys=True, default=str)
+    return f"{check_label(label)}-{hashlib.sha256(text.encode()).hexdigest()[:6]}"
+
+
+def tags_for(*extra: str | None) -> tuple[str, ...]:
+    """The platform, `uncommitted` if the code was not committed, and any others, each once."""
+    dirty = "uncommitted" if code_version().endswith("-dirty") else None
+    return tuple(dict.fromkeys(tag for tag in (platform(), dirty, *extra) if tag))
+
+
+def is_page_name(name: str) -> bool:
+    """A page of the logbook: <date>_<label>.md."""
+    found = re.fullmatch(r"\d{8}_(" + LABEL + r")\.md", name)
+    return found is not None and len(found[1]) <= MAX_LABEL
+
+
+def is_run_name(text: str) -> bool:
+    try:
+        RunName.parse(text)
+    except ValueError:
+        return False
+    return True
+
+
+def new_name(label: str | None, seed: int, *, job: int | None = None) -> RunName:
+    """Name a run that starts now. Every job of one sweep has the same time."""
+    return RunName(_started_at(), check_label(label), platform(), int(seed), code_version(), job)
+
+
+def check_label(label: str | None) -> str:
+    """Return the label, or `adhoc` without one. Raise ValueError if it does not fit."""
+    if label is None:
+        return "adhoc"
+    if not re.fullmatch(LABEL, label) or len(label) > MAX_LABEL:
+        raise ValueError(
+            f"the label {label!r} does not fit: use lower-case letters, digits and hyphens, at "
+            f"most {MAX_LABEL} characters, such as gated-fusion"
+        )
+    return label
+
+
+def label_of(file_name: str) -> str:
+    """Turn the name of a config or environment into a label: exp_001_baseline, exp001-baseline."""
+    text = re.sub(r"^exp[_-](?=\d)", "exp", file_name.lower())
+    return check_label(re.sub(r"[^a-z0-9]+", "-", text).strip("-"))
+
+
+def platform() -> str:
+    """Where this runs. The notebooks set RUN_PLATFORM, and a hosted notebook is also recognized."""
+    name = os.environ.get("RUN_PLATFORM")
+    if name is None:
+        hosted = {"KAGGLE_KERNEL_RUN_TYPE": "kaggle", "COLAB_RELEASE_TAG": "colab"}
+        return next((site for key, site in hosted.items() if key in os.environ), "local")
+    if name not in PLATFORMS:
+        raise ValueError(f"RUN_PLATFORM is {name!r}, and has to be one of {PLATFORMS}")
+    return name
+
+
+@cache
+def code_version() -> str:
+    """The git commit, with `-dirty` if files were not committed, or `nogit` without a commit."""
+    commit = _git("rev-parse", "HEAD")
+    if not commit:
+        return "nogit"
+    return commit[:7] + ("-dirty" if _git("status", "--porcelain") else "")
+
+
+def check_run_dir(run_dir: Path, label: str | None, seed: int) -> str:
+    """Return the folder's name, or raise ValueError if it does not describe this run."""
+    found = RunName.parse(run_dir.name)
+    expected = new_name(label, seed)
+    for part in ("label", "platform", "seed", "code"):
+        if getattr(found, part) != getattr(expected, part):
+            raise ValueError(
+                f"the folder {run_dir.name} has the {part} {getattr(found, part)}, "
+                f"but this run has {getattr(expected, part)}"
+            )
+    if run_dir.parent.name != "runs":
+        raise ValueError(f"{run_dir} is not directly in runs/")
+    return run_dir.name
+
+
+@cache
+def _started_at() -> str:
+    return f"{datetime.now(UTC):%Y%m%d-%H%M%S}"
+
+
+def _git(*arguments: str) -> str | None:
+    try:
+        result = subprocess.run(
+            ["git", *arguments], cwd=ROOT, capture_output=True, text=True, check=True, timeout=30
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout.strip()

@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: {{ license }}
+# Settings of the pipe_nav environment. Anything not set here comes from PufferLib's default.ini.
+# Change one for a single run with, for example, `just rl-train pipe_nav --env.slip 0.04`.
+[base]
+env_name = pipe_nav
+eval_episodes = 1000
+
+[env]
+tube_length = 30.0
+slip = 0.02
+max_steps = 300
+wall_cost = 0.5
+time_cost = 0.001
+practice = 0.5
+
+[vec]
+total_agents = 256
+num_buffers = 1
+num_threads = 4
+
+[policy]
+hidden_size = 32
+num_layers = 1
+
+[train]
+total_timesteps = 2_000_000
+horizon = 64
+minibatch_size = 4096
+learning_rate = 0.01
+gamma = 0.99
+ent_coef = 0.01
+
+# Small ranges, so that a sweep also finishes on a CPU. Widen them for a GPU. Whole numbers need
+# int_uniform or uniform_pow2, because the PyTorch trainer fails on 1.4 layers.
+[sweep]
+max_runs = 10
+
+[sweep.train.total_timesteps]
+min = 3e5
+max = 2e6
+
+[sweep.policy.hidden_size]
+min = 16
+max = 64
+
+[sweep.policy.num_layers]
+distribution = int_uniform
+min = 1
+max = 2
+
+[sweep.vec.num_buffers]
+distribution = int_uniform
+min = 1
+max = 2
+
+[sweep.train.horizon]
+min = 32
+max = 128

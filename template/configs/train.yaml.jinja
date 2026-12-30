@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: {{ license }}
-# Usage: python scripts/train.py hardware=<profile> [experiment=<name>] [key=value ...]
+# Usage: python scripts/train.py hardware=<profile> [experiment=<name>] [name=<label>] [key=value ...]
 defaults:
   - _self_
   - data: dev_tiny
@@ -10,6 +10,8 @@ defaults:
   # It loads last: cpu_smoke always limits the steps, even with an experiment.
   - hardware: ???
 
+# A label for the run's name, such as gated-fusion. Without one, it is the name of the experiment.
+name: null
 seed: 42
 determinism: strict # strict | warn | off
 resume: null # path to a checkpoint.pt
@@ -32,12 +34,16 @@ tracking:
   mode: offline
 {%- endif %}
   project: {{ project_slug }}
+  # Your own words to filter by, such as tags=[pilot]. The platform, the hardware, the data and
+  # `baseline`, `resumed` or `uncommitted` are added for you.
+  tags: []
 
 hydra:
   job:
     chdir: false
+  # utils/naming.py builds and checks the names. scripts/train.py refuses to change them.
   run:
-    dir: runs/${now:%Y-%m-%d}/${now:%H-%M-%S}
+    dir: runs/${run_name:${name},${hydra.runtime.choices.experiment},${seed}}
   sweep:
-    dir: runs/multirun/${now:%Y-%m-%d}/${now:%H-%M-%S}
-    subdir: ${hydra.job.num}
+    dir: runs
+    subdir: ${run_name:${name},${hydra.runtime.choices.experiment},${seed}}_j${hydra.job.num}

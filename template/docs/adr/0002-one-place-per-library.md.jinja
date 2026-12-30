@@ -1,0 +1,25 @@
+# ADR 0002: One place for the files of each library
+
+- **Status:** Accepted
+
+## Context
+
+Hugging Face, Weights & Biases, Great Expectations and PufferLib each write files on their own, to the home folder or to the folder you happen to be in. Files end up in several places, some get committed by accident, and nobody knows what is safe to delete.
+
+## Decision
+
+- Inputs are committed next to similar inputs: rules for raw data in `data/expectations/`, beside `data/manifests/`.
+- Results of a run go into its run folder. Results to keep go to `reports/`, with one page per experiment in `reports/logbook/`.
+- Everything that can be downloaded or built again goes to `.cache/`.
+- `utils/paths.py` sets the folders when the package is imported, before the libraries read them. An environment variable that you set yourself wins.
+- Great Expectations runs without its own project folder, so there is no `gx/`.
+{%- if include_rl %}
+- PufferLib is a separate uv project in `rl/`. It is built from a pinned commit in `.cache/pufferlib/`, with the fixes from `rl/patches/`.
+{%- endif %}
+- `utils/layout.py` holds the rules, and a test applies them to the whole project.
+
+## Consequences
+
+- A second project downloads the same model again. Set `HF_HUB_CACHE` to share one folder.
+- A new folder or a new kind of file needs an entry in `utils/layout.py`.
+- Login keys stay in the home folder, so they cannot be committed.

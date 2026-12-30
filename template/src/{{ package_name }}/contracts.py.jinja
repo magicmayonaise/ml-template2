@@ -98,6 +98,7 @@ class TrackingSettings(_Contract):
     enabled: bool
     mode: Literal["online", "offline"] = "offline"
     project: str
+    tags: tuple[Annotated[str, Field(min_length=1, max_length=64)], ...] = ()
 
 
 class StorageSettings(_Contract):
@@ -112,6 +113,7 @@ class StorageSettings(_Contract):
 class RunConfig(_Contract):
     """Everything `scripts/train.py` accepts."""
 
+    name: str | None = None
     seed: NonNegativeInt
     determinism: Determinism
     resume: str | None = None

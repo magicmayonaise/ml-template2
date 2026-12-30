@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: {{ license }}
+# Rules for one raw dataset. Copy this file and name it after your dataset.
+# Each `expect` is a class from https://greatexpectations.io/expectations, followed by its settings.
+rules:
+  - expect: ExpectTableRowCountToBeBetween
+    min_value: 1
+  - expect: ExpectColumnValuesToNotBeNull
+    column: sample_id
+  - expect: ExpectColumnValuesToBeUnique
+    column: sample_id
+  - expect: ExpectColumnValuesToNotBeNull
+    column: group_id # the tube, video or session that a sample comes from
+  - expect: ExpectColumnValuesToBeBetween
+    column: distance
+    min_value: 0
+    max_value: 100

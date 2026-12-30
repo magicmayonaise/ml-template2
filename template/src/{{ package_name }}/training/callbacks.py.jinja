@@ -16,6 +16,7 @@ import mlflow
 {%- endif %}
 
 from {{ package_name }}.contracts import TrackingSettings
+from {{ package_name }}.utils.naming import Labels
 
 
 class Callback(Protocol):
@@ -27,7 +28,7 @@ class Callback(Protocol):
 
 
 class LocalLogger:
-    """Write `metrics.jsonl` during the run and `summary.md` at the end."""
+    """Write `metrics.jsonl` during the run, and `summary.md` and `summary.json` at the end."""
 
     def __init__(self, run_dir: Path) -> None:
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -44,17 +45,26 @@ class LocalLogger:
         rows = [f"| {key} | {value} |" for key, value in summary.items()]
         text = "\n".join(["# Run summary", "", "| Name | Value |", "| --- | --- |", *rows])
         self.summary_path.write_text(text + "\n", encoding="utf-8", newline="\n")
+        self.summary_path.with_suffix(".json").write_text(
+            json.dumps(dict(summary), indent=2) + "\n", encoding="utf-8", newline="\n"
+        )
 {%- if experiment_tracker == 'wandb' %}
 
 
 class WandbLogger:
     """Log to Weights & Biases. The default offline mode needs no account."""
 
-    def __init__(self, project: str, run_dir: Path, config: dict[str, Any], mode: str) -> None:
+    def __init__(
+        self, project: str, labels: Labels, run_dir: Path, config: dict[str, Any], mode: str
+    ) -> None:
         if mode not in ("online", "offline"):
             raise ValueError(f"tracking.mode must be online or offline, got {mode!r}")
         self.run = wandb.init(
             project=project,
+            name=labels.name,
+            group=labels.group,
+            job_type=labels.job_type,
+            tags=labels.tags,
             dir=str(run_dir),
             config=config,
             mode="online" if mode == "online" else "offline",
@@ -72,11 +82,16 @@ class WandbLogger:
 class MlflowLogger:
     """Log to MLflow. Set MLFLOW_TRACKING_URI to use a server instead of a local file."""
 
-    def __init__(self, project: str, run_dir: Path, config: dict[str, Any]) -> None:
+    def __init__(self, project: str, labels: Labels, run_dir: Path, config: dict[str, Any]) -> None:
         if not mlflow.is_tracking_uri_set():
             mlflow.set_tracking_uri(f"sqlite:///{(run_dir / 'mlflow.db').resolve().as_posix()}")
+            # Otherwise MLflow puts files in mlruns/, in whatever folder you are in.
+            if mlflow.get_experiment_by_name(project) is None:
+                files = (run_dir / "mlflow").resolve().as_uri()
+                mlflow.create_experiment(project, artifact_location=files)
         mlflow.set_experiment(project)
-        mlflow.start_run(run_name=run_dir.name)
+        tags = {"group": labels.group, "job_type": labels.job_type, "tags": ", ".join(labels.tags)}
+        mlflow.start_run(run_name=labels.name, tags=tags)
         mlflow.log_dict(config, "config.json")
 
     def on_step(self, step: int, metrics: Mapping[str, float]) -> None:
@@ -89,7 +104,7 @@ class MlflowLogger:
 
 
 def build_callbacks(
-    tracking: TrackingSettings, run_dir: Path, config: dict[str, Any]
+    tracking: TrackingSettings, run_dir: Path, config: dict[str, Any], labels: Labels
 ) -> list[Callback]:
     """Create the local logger and, if enabled, the configured tracker."""
     callbacks: list[Callback] = [LocalLogger(run_dir)]
@@ -98,11 +113,11 @@ def build_callbacks(
         return callbacks
 {%- if experiment_tracker == 'wandb' %}
     if backend == "wandb":
-        callbacks.append(WandbLogger(tracking.project, run_dir, config, tracking.mode))
+        callbacks.append(WandbLogger(tracking.project, labels, run_dir, config, tracking.mode))
         return callbacks
 {%- elif experiment_tracker == 'mlflow' %}
     if backend == "mlflow":
-        callbacks.append(MlflowLogger(tracking.project, run_dir, config))
+        callbacks.append(MlflowLogger(tracking.project, labels, run_dir, config))
         return callbacks
 {%- endif %}
     raise ValueError(f"tracking backend {backend!r} is not part of this project")

@@ -3,9 +3,15 @@
 
 python scripts/train.py hardware=cpu_smoke data=dev_tiny
 python scripts/train.py hardware=cuda_8gb experiment=exp_001_baseline
-python scripts/train.py hardware=mps resume=runs/<date>/<time>/checkpoint.pt
+python scripts/train.py hardware=cuda_8gb model.fusion=gated name=gated
+python scripts/train.py hardware=mps resume=runs/<run>/checkpoint.pt
+
+The run gets its name from utils/naming.py. `name` only sets the label inside it.
 """
 
+import re
+import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import hydra
@@ -14,6 +20,34 @@ from omegaconf import DictConfig, OmegaConf
 
 from {{ package_name }}.contracts import RunConfig
 from {{ package_name }}.training.loop import run_experiment
+from {{ package_name }}.utils import naming
+
+SMOKE = Path("runs/smoke")  # `just smoke` writes here every time, so CI can find the results
+
+
+def label_for(name: str | None, experiment: str | None) -> str | None:
+    return naming.label_of(experiment) if name is None and experiment else name
+
+
+def run_name(name: str | None, experiment: str | None, seed: int) -> str:
+    return str(naming.new_name(label_for(name, experiment), seed))
+
+
+# configs/train.yaml uses this for hydra.run.dir and hydra.sweep.subdir.
+OmegaConf.register_new_resolver("run_name", run_name, replace=True)
+
+
+def reject_typed_folders(arguments: Sequence[str]) -> None:
+    """Stop before Hydra writes anything: in a folder of an older run it would replace files."""
+    for argument in arguments:
+        key, _, value = argument.lstrip("+~").partition("=")
+        smoke = key == "hydra.run.dir" and Path(value).parent == SMOKE
+        if re.match(r"hydra\.(run|sweep)\b", key) and not smoke:
+            raise SystemExit(
+                f"{argument}: the code names the folder, so that every run has a name that fits "
+                "and none is overwritten. Leave this out, and add for example name=gated to "
+                "recognize the run"
+            )
 
 
 @hydra.main(version_base="1.3", config_path="../configs", config_name="train")
@@ -21,11 +55,32 @@ def main(cfg: DictConfig) -> None:
     # Check the whole config first, before any data, model or GPU work.
     raw = OmegaConf.to_container(cfg, resolve=True, throw_on_missing=True)
     config = RunConfig.model_validate(raw)
-    run_dir = Path(HydraConfig.get().runtime.output_dir)
-    for key, value in run_experiment(config, run_dir).items():
+    runtime = HydraConfig.get().runtime
+    run_dir = Path(runtime.output_dir)
+    choices = runtime.choices
+    label = label_for(config.name, choices.get("experiment"))
+    trial = choices["hardware"] == "cpu_smoke"  # two steps, only to see that it works
+    smoke = trial and run_dir.parent == SMOKE.resolve()
+    name = str(naming.new_name(label, config.seed))
+    if not smoke:
+        name = naming.check_run_dir(run_dir, label, config.seed)
+    labels = naming.Labels(
+        name=name,
+        group=naming.group_of(label, config.model_dump(mode="json")),
+        job_type="smoke" if trial else "train",
+        tags=naming.tags_for(
+            choices["hardware"],
+            choices["data"],
+            "baseline" if config.model.kind == "trivial" else None,
+            "resumed" if config.resume else None,
+            *config.tracking.tags,
+        ),
+    )
+    for key, value in run_experiment(config, run_dir, labels=labels, overwrite=smoke).items():
         print(f"{key}: {value}")
     print(f"run_dir: {run_dir}")
 
 
 if __name__ == "__main__":
+    reject_typed_folders(sys.argv[1:])
     main()

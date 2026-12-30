@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: {{ license }}
+"""One place for the files that libraries write on their own.
+
+By default, Hugging Face, Weights & Biases and others write to your home folder or to whatever
+folder you are in. Importing this package sends those files to `.cache/` in the project instead.
+Settings that you made yourself in the environment win.
+
+Login keys stay in your home folder on purpose, so they can never be committed.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+CACHE = ROOT / ".cache"
+
+LIBRARY_FOLDERS = {
+    # Hugging Face. HF_HOME is left alone, because it also holds the login key.
+    "HF_HUB_CACHE": "huggingface/hub",
+    "HF_XET_CACHE": "huggingface/xet",
+    "HF_ASSETS_CACHE": "huggingface/assets",
+    "HF_DATASETS_CACHE": "huggingface/datasets",
+    "HF_MODULES_CACHE": "huggingface/modules",
+    # Weights & Biases. Run files are separate: they go into each run folder.
+    "WANDB_CACHE_DIR": "wandb/cache",
+    "WANDB_CONFIG_DIR": "wandb/config",
+    "WANDB_DATA_DIR": "wandb/data",
+    # Plots, and weights that torchvision downloads.
+    "MPLCONFIGDIR": "matplotlib",
+    "TORCH_HOME": "torch",
+}
+
+
+def use_project_folders() -> None:
+    """Set the folders above. Has to run before the libraries are imported."""
+    if not (ROOT / "pyproject.toml").is_file():
+        return  # installed somewhere else as a normal package
+    for variable, folder in LIBRARY_FOLDERS.items():
+        os.environ.setdefault(variable, str(CACHE / folder))
+    # These report on their own use unless it is switched off, W&B even when it logs offline.
+    os.environ.setdefault("GX_ANALYTICS_ENABLED", "false")
+{%- if experiment_tracker == 'mlflow' %}
+    os.environ.setdefault("MLFLOW_DISABLE_TELEMETRY", "true")
+{%- elif experiment_tracker == 'wandb' %}
+    os.environ.setdefault("WANDB_ERROR_REPORTING", "false")
+{%- endif %}

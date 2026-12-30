@@ -33,10 +33,115 @@ New here, or something went wrong? [docs/workflow.md](docs/workflow.md) shows wh
 | `just smoke` | Train the trivial baseline and the model for two steps, then compare them |
 | `just predict ...` | Score a finished run on another split, such as `test` |
 | `just evaluate ...` | Compare two runs, or two methods over several seeds |
+| `just logbook` | Say which experiments still need a result or a decision |
+| `just layout` | Say which files are not where they belong |
+| `just fetch-data ...` | Download a public dataset into `data/raw/` |
+| `just check-data ...` | Check raw data against its rules |
+{%- if include_rl %}
+| `just rl-setup` | Install the packages for `rl/` |
+| `just rl-train` | Train a policy in `pipe_nav` |
+| `just rl-sweep` | Train with many different settings |
+| `just rl-watch` | Open a window with the newest policy |
+| `just rl-export` | Write the newest policy as ONNX |
+| `just rl-constellation` | Show all runs in Constellation |
+| `just rl-test` | Test the environments |
+{%- endif %}
 {%- if include_curator %}
 | `just curate` | Build shards and a manifest in `curation/` |
 | `just test-curation` | Test the curation pipeline |
 {%- endif %}
+
+## What goes where
+
+Every library has one place for the files it needs and one for the files it writes. The paths are set in the code, so they hold in scripts, notebooks and tests. `just layout` names every file that is somewhere else, and `just test` fails until it is moved.
+
+| Library | Files it needs, committed | Files it writes |
+| --- | --- | --- |
+| Hugging Face Datasets | `data/manifests/licenses.yaml` for the license | Your copy: `data/raw/<name>/`. Downloads: `.cache/huggingface/` |
+| Hugging Face Transformers | The model's name and commit, in `configs/` or in the script | Downloads: `.cache/huggingface/`. Trained models: the run folder |
+| Great Expectations | `data/expectations/<name>.yaml` | `reports/data_quality/<name>.md` and `.json` |
+| Pandera and Pydantic | `src/{{ package_name }}/contracts.py` | Nothing |
+| Hydra | `configs/` | `runs/<run>/.hydra/`. Newest sweep: `runs/multirun.yaml` |
+{%- if experiment_tracker == 'wandb' %}
+| Weights & Biases | `tracking` in `configs/train.yaml` | `runs/<run>/wandb/`. Downloads: `.cache/wandb/` |
+{%- elif experiment_tracker == 'mlflow' %}
+| MLflow | `tracking` in `configs/train.yaml` | `runs/<run>/mlflow.db`, `runs/<run>/mlflow/` |
+{%- endif %}
+| PyTorch | `configs/model/`, `configs/train.yaml` | `runs/<run>/`: `model.pt`, `checkpoint.pt`. Downloads: `.cache/torch/` |
+{%- if include_rl %}
+| PufferLib | `rl/envs/<env>/`, `rl/configs/`, `rl/patches/` | Source and builds: `.cache/pufferlib/`. Runs: `runs/rl/<run>/` |
+| Constellation | Nothing | `runs/rl/constellation/` |
+| ONNX, from PufferLib | Nothing | `runs/rl/<run>/policy.onnx` |
+{%- endif %}
+{%- if include_edge_deploy %}
+| ONNX, from the main model | `scripts/export_onnx.py`, which you add | `deploy/model.onnx` |
+{%- endif %}
+| Matplotlib | Nothing | Figures: `reports/eda/`. Cache: `.cache/matplotlib/` |
+| The logbook | Your words, in `reports/logbook/` | The table of runs on the same page, with `just logbook add` |
+| Jupyter | `notebooks/`, without outputs | On Kaggle and Colab, one zip per run: `<run>.zip` |
+
+- **Committed:** everything that you write, the manifests and the reports.
+- **Ignored by git:** `.cache/`, `runs/`, `data/raw/` and `data/curated/`. Deleting `.cache/` is safe: everything in it can be downloaded or built again.
+- **Outside the project, on purpose:** login keys, and the caches that uv and pre-commit share between projects. They stay in your home folder.
+
+To add a folder, add it to `src/{{ package_name }}/utils/layout.py` and to this table.
+
+## Run names
+
+Every training run has one name. Its folder{% if experiment_tracker != 'local' %}, its {{ {'wandb': 'Weights & Biases', 'mlflow': 'MLflow'}[experiment_tracker] }} run{% endif %} and its zip file from Kaggle or Colab all use it, so you can always find the matching ones.
+
+```text
+20261230-222530_exp001-baseline_kaggle_s42_48e0a4e
+```
+
+| Part | Example | Where it comes from |
+| --- | --- | --- |
+| Start time | `20261230-222530` | The clock, in UTC, so that runs from all platforms sort correctly |
+| Label | `exp001-baseline` | `name=<label>`, or else the experiment, or else `adhoc` |
+| Platform | `kaggle` | `local`, `kaggle`, `colab` or `camber` |
+| Seed | `s42` | `seed` |
+| Code version | `48e0a4e` | The git commit. `-dirty` is added if some changes were not committed |
+| Job, only in a sweep | `j3` | Hydra{% if include_rl %} or PufferLib{% endif %} counts from 0 |
+
+The code builds the name, so you only choose the label: lower-case letters, digits and hyphens, at most 40 characters.
+
+- **Checked before a run:** `scripts/train.py` refuses a label that does not fit, and any folder that you type yourself.
+- **Checked afterwards:** `just layout` and `just test` name every folder in `runs/` that does not fit.
+- **Never overwritten:** a run stops if its folder already holds a run. Only `just smoke` reuses its two folders in `runs/smoke/`.
+
+Files inside a run have fixed names, such as `model.pt`.
+
+{% if experiment_tracker != 'local' %}### Labels in {{ {'wandb': 'Weights & Biases', 'mlflow': 'MLflow'}[experiment_tracker] }}
+
+Names stay short, because the rest goes into labels that you can sort and filter by. They are set for you, offline too.
+
+| Label | Example | What it does |
+| --- | --- | --- |
+| Group | `gated-3fa9c1` | Joins the seeds of one experiment. Any other setting that changes gives a new code |
+| Job type | `train` | `train`, or `smoke` for a two-step trial{% if include_rl %}. In `rl/`, also `sweep`{% endif %} |
+| Tags | `kaggle`, `cloud_t4`, `baseline` | The platform, the hardware, the data, and `baseline`, `resumed` or `uncommitted` when true |
+
+Add your own tags with `tracking.tags=[pilot]`.{% if experiment_tracker == 'wandb' %} To see the average of all seeds in one line, click **Group** above the list of runs and choose **Group**.{% endif %}
+
+{% endif %}## Logbook
+
+`reports/logbook/` has one page per experiment: the question, your prediction, the runs, the result and the decision. The runs themselves stay on one machine, so the page is what you and others find later.
+
+1. **Before you train,** start a page, write its first two parts, and commit it:
+
+   ```bash
+   just logbook new gated-vs-mean
+   ```
+
+2. **After you train,** write the runs into it. This adds each run's name, group and scores, and the options that repeat it:
+
+   ```bash
+   just logbook add gated-vs-mean runs/*_mean_* runs/*_gated_*
+   ```
+
+3. **Write the result and the decision** on the page, and commit it.
+
+`just logbook` alone shows which pages are unfinished and which runs are on no page. `just test` fails if a page has a decision but no runs or no result.
 
 ## Train
 
@@ -44,7 +149,7 @@ Choose a hardware profile. There is no default, so a run never lands on the wron
 
 ```bash
 uv run python scripts/train.py hardware=mps experiment=exp_001_baseline
-uv run python scripts/train.py hardware=cuda_8gb model.fusion=mean train.max_steps=500
+uv run python scripts/train.py hardware=cuda_8gb model.fusion=mean train.max_steps=500 name=mean-fusion
 ```
 
 | Profile | Use it for |
@@ -52,9 +157,10 @@ uv run python scripts/train.py hardware=cuda_8gb model.fusion=mean train.max_ste
 | `cpu_smoke` | Two steps on any machine. It always limits the run to two steps |
 | `mps` | Apple Silicon |
 | `cuda_8gb` | NVIDIA GPU with 8 GB: fp16 and gradient accumulation |
+| `cloud_t4` | The T4 of Kaggle and Google Colab: fp16. See [docs/platforms.md](docs/platforms.md) |
 | `cloud_gpu` | A100 or H100: bf16 and large batches |
 
-Each run writes a folder in `runs/<date>/<time>/`:
+Each run writes a folder in `runs/<run>/`:
 
 - `provenance.json`: git commit, config, lockfile and data hashes, and hardware
 - `metrics.jsonl` and `summary.md`: training log and results
@@ -62,7 +168,7 @@ Each run writes a folder in `runs/<date>/<time>/`:
 - `model.pt`: weights
 - `checkpoint.pt`: everything needed to continue the run
 
-Continue a run, or train it for longer, with the same settings plus `resume=runs/<date>/<time>/checkpoint.pt`.
+Continue a run, or train it for longer, with the same settings plus `resume=runs/<run>/checkpoint.pt`.
 {% if experiment_tracker == 'wandb' %}
 Weights & Biases logs offline into the same folder and needs no account. Upload a run with `uv run wandb sync <folder>`, or log live with `tracking.mode=online`.
 {% elif experiment_tracker == 'mlflow' %}
@@ -71,10 +177,12 @@ MLflow logs into `mlflow.db` in the same folder. Set `MLFLOW_TRACKING_URI` to us
 ## Compare two runs
 
 ```bash
-just evaluate --group-col group_id --baseline-preds runs/A/predictions_val.jsonl --candidate-preds runs/B/predictions_val.jsonl
+just evaluate --group-col group_id --baseline-preds runs/*_exp000-trivial_*/predictions_val.jsonl --candidate-preds runs/*_exp001-baseline_*/predictions_val.jsonl
 ```
 
-This writes a Markdown report and a JSON file to `reports/eval/`.
+The `*` stands for the parts of the name that you leave out. If a label has several runs with the same seed, type more of the name. PowerShell does not fill in the `*`, so type the whole name there.
+
+This writes a Markdown report and a JSON file to `reports/eval/`, named after both labels, such as `20261230-231502_exp000-trivial-vs-exp001-baseline.md`.
 
 - `--group-col` names the independent unit. Samples from one person, document or video are not independent, and ignoring that makes noise look significant. Use `--independent-samples` only if no two samples share a source.
 - The test needs at least 6 groups. The report adds a note below 30 groups, and when the differences are skewed.
@@ -85,12 +193,21 @@ Compare every model with the trivial baseline first: `experiment=exp_000_trivial
 To claim that a method is better, compare at least 5 seeds. Pass one file per seed on each side, and the report adds a table on how much the difference varies between seeds. Score the held-out test data once, at the very end:
 
 ```bash
-just predict --run runs/<date>/<time> --split test
+just predict --run runs/<run> --split test
 ```
 
 [docs/workflow.md](docs/workflow.md) shows both from start to finish.
 
 ## Use your own data
+
+Before the steps below, check raw data as it arrives. Copy `data/expectations/example.yaml`, name it after your dataset, and write what has to be true about it:
+
+```bash
+just fetch-data <owner>/<dataset> --revision <commit> --name tubes      # or copy your own file
+just check-data data/raw/tubes/train.parquet --rules data/expectations/tubes.yaml
+```
+
+Great Expectations checks what comes from outside. Pandera and Pydantic check what the code passes around afterwards.
 
 1. {% if include_curator %}Run `just curate`, or write{% else %}Write{% endif %} Parquet or WebDataset shards to `data/curated/`, in the layout of `write_parquet_shard` in `src/{{ package_name }}/data/datasets.py`. Every sample needs a `group_id`: the person, document, session or video it comes from. If your samples are independent, repeat the `sample_id`.
 2. Commit a manifest to `data/manifests/`. It lists every shard with its SHA-256. Record the license in `data/manifests/licenses.yaml`.
@@ -115,7 +232,26 @@ For another task, such as regression, text generation or reinforcement learning,
 
 `scripts/evaluate.py` works for any task, as long as each run writes one record per sample with `sample_id`, `group_id` and one number per metric.
 
-## Update from the template
+{% if include_rl %}## Reinforcement learning
+
+`rl/` is a separate project with [PufferLib](https://puffer.ai) 4.0. It trains in simulators written in C, on Linux or WSL. [docs/platforms.md](docs/platforms.md) lists the packages to install first.
+
+```bash
+just rl-setup
+just rl-train                 # about 20 seconds on a CPU
+just rl-watch                 # see it drive
+just rl-export                # policy.onnx, checked against PyTorch
+just rl-sweep                 # 10 runs with different settings, a few minutes
+just rl-constellation         # compare all runs
+```
+
+The first environment, `pipe_nav`, is a straight tube seen from above: drive to the end, then reverse out without touching the wall. **Its numbers are made up.** Replace the speed, the steering and the slip in `rl/envs/pipe_nav/pipe_nav.h` once you have measured the real robot. The policy sees its exact position, which a real robot does not, so treat the result as a test of the pipeline and not of the robot.
+
+Options after the command go to PufferLib: `just rl-train --env.slip 0.04 --train.seed 1`. Add `--track` to log with Weights & Biases, offline unless you set `WANDB_MODE=online`. `just logbook add` takes these runs too: `just logbook add tubes runs/rl/*_pipe-nav_*`.
+
+**To add an environment,** copy `rl/envs/pipe_nav/`, `rl/configs/pipe_nav.ini` and `rl/tests/pipe_nav_test.c`, rename them, and run `just rl-test`.
+
+{% endif %}## Update from the template
 
 ```bash
 uvx copier update

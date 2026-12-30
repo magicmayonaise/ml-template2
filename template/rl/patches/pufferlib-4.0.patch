@@ -1,0 +1,58 @@
+Four changes to the pinned PufferLib commit. `pipelines/run.py` applies them after the download.
+
+1. `puffer sweep` stops at once with "Param match_enemy_model_path is not a dict", because the sweep
+   takes four of its own settings for parameters to search.
+2. `--wandb` calls wandb.util.generate_id, which Weights & Biases removed in 0.28.2.
+3. The PyTorch trainer ignores `--train.seed`. Now the same seed gives the same weights on a CPU.
+4. Logs, checkpoints and Weights & Biases runs get the name of the run, from RUN_NAME. A sweep adds
+   the number of the trial. Tags from WANDB_TAGS are kept.
+
+diff --git a/pufferlib/pufferl.py b/pufferlib/pufferl.py
+index 929c300..9a0b896 100644
+--- a/pufferlib/pufferl.py
++++ b/pufferlib/pufferl.py
+@@ -191,13 +191,26 @@ def _train(env_name, args, sweep_obj=None, result_queue=None, verbose=False):
+     '''Single-GPU training worker. Process target for both DDP ranks and sweep trials.'''
+     backend = _resolve_backend(args)
+     rank = args['rank']
+-    run_id = str(int(1000*time.time()))
++    run_id = os.environ.get('RUN_NAME') or str(int(1000*time.time()))
++    if sweep_obj is not None:  # Number the trials. Creating the folder claims the number
++        trials = os.path.join(args['checkpoint_dir'], args['env_name'])
++        os.makedirs(trials, exist_ok=True)
++        job = 0
++        while True:
++            try:
++                os.mkdir(os.path.join(trials, f'{run_id}_j{job}'))
++                break
++            except FileExistsError:
++                job += 1
++        run_id = f'{run_id}_j{job}'
++    if args.get('slowly'):
++        import torch
++        torch.manual_seed(args['train']['seed'] + rank)
+     if args['wandb']:
+         import wandb
+-        run_id = wandb.util.generate_id()
+-        wandb.init(id=run_id, config=args,
++        wandb.init(id=os.urandom(4).hex(), name=run_id, config=args,
+             project=args['wandb_project'], group=args['wandb_group'],
+-            tags=[args['tag']] if args['tag'] is not None else [],
++            tags=[tag for tag in (*os.environ.get('WANDB_TAGS', '').split(','), args['tag']) if tag],
+             settings=wandb.Settings(console="off"),
+         )
+ 
+diff --git a/pufferlib/sweep.py b/pufferlib/sweep.py
+index 36e27bf..8ace345 100644
+--- a/pufferlib/sweep.py
++++ b/pufferlib/sweep.py
+@@ -146,7 +146,8 @@ def _params_from_puffer_sweep(sweep_config, only_include=None):
+ 
+     for name, param in sweep_config.items():
+         if name in ('method', 'metric', 'metric_distribution', 'goal', 'downsample', 'use_gpu', 'prune_pareto',
+-                    'sweep_only', 'max_suggestion_cost', 'early_stop_quantile', 'gpus', 'max_runs'):
++                    'sweep_only', 'max_suggestion_cost', 'early_stop_quantile', 'gpus', 'max_runs',
++                    'match_enemy_model_path', 'match_num_games', 'match_enemy_hidden_size', 'match_enemy_num_layers'):
+             continue
+ 
+         assert isinstance(param, dict), f'Param {name} is not a dict'

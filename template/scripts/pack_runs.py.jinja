@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: {{ license }}
+"""Pack finished runs for download, for example from Kaggle or Colab.
+
+python scripts/pack_runs.py --out /kaggle/working
+
+Each run becomes one file with the name of the run. Unpack it in the project folder, and
+everything is in its place. New files in reports/ go into the file of the newest run.
+"""
+
+import argparse
+import subprocess
+import zipfile
+from collections.abc import Sequence
+from pathlib import Path
+
+from {{ package_name }}.utils.naming import is_run_name
+from {{ package_name }}.utils.paths import ROOT
+
+
+def new_reports(root: Path) -> list[Path]:
+    """The reports that git does not have yet, so that unpacking never brings back an old one."""
+    command = ["git", "ls-files", "--others", "--modified", "--exclude-standard", "reports"]
+    result = subprocess.run(command, cwd=root, capture_output=True, text=True, check=False)
+    return [path for line in result.stdout.splitlines() if (path := root / line).is_file()]
+
+
+def pack(out: Path, root: Path = ROOT) -> list[Path]:
+    """Write one zip file per run, and return them. Files that exist already are left alone."""
+    folders = [path for path in (root / "runs").glob("*/") if is_run_name(path.name)]
+{%- if include_rl %}
+    folders += [path for path in (root / "runs" / "rl").glob("*/") if is_run_name(path.name)]
+{%- endif %}
+    folders.sort(key=lambda path: path.name)
+    out.mkdir(parents=True, exist_ok=True)
+    packed = []
+    for folder in folders:
+        target = out / f"{folder.name}.zip"
+        if target.exists():
+            continue
+        files = [path for path in sorted(folder.rglob("*")) if path.is_file()]
+        if folder == folders[-1]:
+            files += new_reports(root)
+        partial = target.with_suffix(".partial")
+        with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED) as archive:
+            for path in files:
+                archive.write(path, path.relative_to(root))
+        partial.rename(target)
+        packed.append(target)
+    return packed
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Pack each run into one zip file.")
+    parser.add_argument("--out", type=Path, required=True, help="folder for the zip files")
+    args = parser.parse_args(argv)
+    for path in pack(args.out):
+        print(path)
+
+
+if __name__ == "__main__":
+    main()

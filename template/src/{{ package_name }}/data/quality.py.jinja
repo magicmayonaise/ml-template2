@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: {{ license }}
+"""Checks on raw data with Great Expectations, before anything is built from it.
+
+Pandera and Pydantic in `contracts.py` check what this project's own code passes around. This module
+checks what arrives from outside. The rules are YAML files in `data/expectations/`.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Annotated, Any
+
+import great_expectations as gx
+import pandas as pd
+from great_expectations.data_context.types.base import ProgressBarsConfig
+from great_expectations.expectations.expectation import Expectation
+from omegaconf import OmegaConf
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class Rule(BaseModel):
+    """One expectation: its class name in Great Expectations, and its settings."""
+
+    model_config = ConfigDict(extra="allow", frozen=True)
+
+    expect: Annotated[str, Field(pattern=r"^Expect[A-Za-z]+$")]
+
+
+class RuleFile(BaseModel):
+    """A file in `data/expectations/`."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    rules: Annotated[tuple[Rule, ...], Field(min_length=1)]
+
+
+class RuleResult(BaseModel):
+    """What one rule found."""
+
+    rule: str
+    passed: bool
+    detail: str
+
+
+def load_rules(path: Path) -> list[Expectation]:
+    """Read a rule file. A misspelled rule or setting is an error."""
+    file = RuleFile.model_validate(OmegaConf.to_container(OmegaConf.load(path)))
+    rules: list[Expectation] = []
+    for rule in file.rules:
+        expectation: Any = getattr(gx.expectations, rule.expect, None)
+        if expectation is None:
+            raise ValueError(f"{path}: Great Expectations has no {rule.expect}")
+        rules.append(expectation(**(rule.model_extra or {})))
+    return rules
+
+
+def check_table(df: pd.DataFrame, rules: list[Expectation]) -> list[RuleResult]:
+    """Check every rule. Nothing is written to disk."""
+    # The default context would create a gx/ folder wherever you are.
+    context = gx.get_context(mode="ephemeral")
+    context.variables.progress_bars = ProgressBarsConfig(globally=False)
+    asset = context.data_sources.add_pandas("raw").add_dataframe_asset("table")
+    batch = asset.add_batch_definition_whole_dataframe("all").get_batch({"dataframe": df})
+    suite = gx.ExpectationSuite("rules", expectations=rules)
+    return [_describe(result.to_json_dict()) for result in batch.validate(suite).results]
+
+
+def _describe(result: dict[str, Any]) -> RuleResult:
+    config = result["expectation_config"]
+    settings = {k: v for k, v in config["kwargs"].items() if k != "batch_id"}
+    listed = ", ".join(f"{name}={value}" for name, value in settings.items())
+    found = result.get("result") or {}
+    failures = _messages(result.get("exception_info"))
+    if failures:
+        detail = failures[0].strip().splitlines()[-1]
+    elif "unexpected_count" in found:
+        detail = f"{found['unexpected_count']} of {found['element_count']} values break it"
+        if found.get("partial_unexpected_list"):
+            detail += f", such as {found['partial_unexpected_list'][:3]}"
+    else:
+        detail = f"found {found.get('observed_value')}"
+    passed = bool(result["success"])
+    return RuleResult(rule=f"{config['type']}({listed})", passed=passed, detail=detail)
+
+
+def _messages(info: object) -> list[str]:
+    """Great Expectations nests errors, such as a missing column, under the metric that failed."""
+    if not isinstance(info, dict):
+        return []
+    if info.get("exception_message"):
+        return [str(info["exception_message"])]
+    return [message for value in info.values() for message in _messages(value)]
+
+
+def write_report(name: str, rows: int, results: list[RuleResult], folder: Path) -> Path:
+    """Write `<name>.md` to read and `<name>.json` for programs. Return the first."""
+    failed = sum(not result.passed for result in results)
+    verdict = f"{failed} of {len(results)} rules failed" if failed else "Every rule passed"
+    table = [
+        f"| {'yes' if r.passed else '**no**'} | `{r.rule}` | {r.detail.replace('|', '/')} |"
+        for r in sorted(results, key=lambda r: r.passed)
+    ]
+    head = [f"# Data check: {name}", "", f"{verdict}, on {rows} rows.", ""]
+    text = "\n".join([*head, "| Passed | Rule | Details |", "| --- | --- | --- |", *table])
+    folder.mkdir(parents=True, exist_ok=True)
+    report = folder / f"{name}.md"
+    report.write_text(text + "\n", encoding="utf-8", newline="\n")
+    facts = {"rows": rows, "passed": not failed, "results": [r.model_dump() for r in results]}
+    path = report.with_suffix(".json")
+    path.write_text(json.dumps(facts, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return report
+
+
+def read_table(path: Path) -> pd.DataFrame:
+    """Read a Parquet, CSV or JSON Lines file, or every Parquet file in a folder."""
+    if path.is_dir() or path.suffix == ".parquet":
+        return pd.read_parquet(path)
+    if path.suffix == ".csv":
+        return pd.read_csv(path)
+    if path.suffix == ".jsonl":
+        return pd.read_json(path, lines=True)
+    raise ValueError(f"cannot read {path}: use Parquet, CSV or JSON Lines")

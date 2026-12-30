@@ -19,19 +19,34 @@ import yaml
 from copier import run_copy, run_update
 
 ROOT = Path(__file__).resolve().parents[1]
-MINIMAL = {"include_curator": False, "include_edge_deploy": False, "include_hf_sync": False}
-FULL = {"include_curator": True, "include_edge_deploy": True, "include_hf_sync": True}
+MINIMAL = {
+    "include_curator": False,
+    "include_edge_deploy": False,
+    "include_hf_sync": False,
+    "include_rl": False,
+}
+FULL = {
+    "include_curator": True,
+    "include_edge_deploy": True,
+    "include_hf_sync": True,
+    "include_rl": True,
+}
 OPTIONAL_PATHS = {
     "include_curator": ["curation", "reports/curation"],
     "include_edge_deploy": ["deploy"],
     "include_hf_sync": ["scripts/sync_hf.py", "configs/storage/hf_hub.yaml"],
+    "include_rl": ["rl"],
 }
+
+
+TRAIN = ("uv", "run", "--no-sync", "python", "scripts/train.py")
 
 
 def clean_env() -> dict[str, str]:
     """Hide this repository's environment and git identity from the generated project."""
     identity = {"NAME": "Template Test", "EMAIL": "test@example.invalid"}
-    env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "PYTHONPATH")}
+    hidden = ("VIRTUAL_ENV", "PYTHONPATH", "RUN_PLATFORM")
+    env = {k: v for k, v in os.environ.items() if k not in hidden}
     for role in ("AUTHOR", "COMMITTER"):
         env |= {f"GIT_{role}_{key}": value for key, value in identity.items()}
     return env
@@ -54,7 +69,7 @@ def run(cwd: Path, *command: str, ok: bool = True) -> str:
 
 
 def train(project: Path, *overrides: str) -> str:
-    return run(project, "uv", "run", "--no-sync", "python", "scripts/train.py", *overrides)
+    return run(project, *TRAIN, *overrides)
 
 
 def render(dst: Path, src: Path = ROOT, **answers: object) -> Path:
@@ -73,7 +88,7 @@ def text_files(project: Path) -> list[Path]:
 
 
 @pytest.mark.parametrize(
-    "enabled", [c for n in range(4) for c in combinations(OPTIONAL_PATHS, n)], ids="+".join
+    "enabled", [c for n in range(5) for c in combinations(OPTIONAL_PATHS, n)], ids="+".join
 )
 def test_optional_modules(tmp_path: Path, enabled: tuple[str, ...]) -> None:
     project = render(tmp_path / "p", **{name: name in enabled for name in OPTIONAL_PATHS})
@@ -84,6 +99,7 @@ def test_optional_modules(tmp_path: Path, enabled: tuple[str, ...]) -> None:
     for path in ("justfile", ".github/workflows/ci.yml"):
         text = (project / path).read_text(encoding="utf-8")
         syncs = [line for line in text.splitlines() if "uv sync" in line]
+        assert ("rl-setup" in text) == ("include_rl" in enabled), path
         assert syncs, path
         for line in syncs:
             assert ("--extra edge" in line) == ("include_edge_deploy" in enabled), line
@@ -114,20 +130,38 @@ def test_answers_render_valid_files(tmp_path: Path, answers: dict[str, str]) -> 
         assert "\r" not in text, path
         assert not text or (text.endswith("\n") and not text.endswith("\n\n")), path
         # GitHub Actions and just use double braces too. Nothing else may be left over.
-        leftover = re.sub(r"\$\{\{.*?\}\}|\{\{ ARGS \}\}|\{\{ if path_exists.*\}\}", "", text)
+        leftover = re.sub(
+            r"\$\{\{.*?\}\}|\{\{ ARGS \}\}|\{\{ if path_exists.*?\) \} \}\}", "", text
+        )
         assert "{{" not in leftover and "{%" not in leftover, path
         if path.suffix == ".toml":
             tomllib.loads(text)
         elif path.suffix in (".yaml", ".yml"):
             yaml.safe_load(text)
+        elif path.suffix == ".ipynb":
+            check_notebook(json.loads(text), path.name)
         if path.suffix in (".py", ".toml") or path.name == "justfile":
             assert text.startswith(f"# SPDX-License-Identifier: {license_id}\n"), path
 
 
+def check_notebook(notebook: dict, name: str) -> None:
+    """Notebooks are committed without outputs, and their code has to be valid."""
+    # nbstripout numbers the cells. Other names would make the first commit of a project fail.
+    assert [cell["id"] for cell in notebook["cells"]] == [
+        str(number) for number in range(len(notebook["cells"]))
+    ], name
+    for cell in notebook["cells"]:
+        if cell["cell_type"] != "code":
+            continue
+        assert cell["outputs"] == [] and cell["execution_count"] is None, name
+        lines = "".join(cell["source"]).splitlines()
+        compile("\n".join(line for line in lines if line[:1] not in "!%"), name, "exec")
+
+
 def test_projects_start_neutral(tmp_path: Path) -> None:
-    """The template serves every kind of project, so no example may come from one of them."""
+    """The template serves several projects, so no example may come from one of them."""
     project = render(tmp_path / "p", **FULL)
-    words = re.compile(r"\b(aule|fly|flies|drosophila|connectome|animals?|mice|helia)\b", re.I)
+    words = re.compile(r"\b(fly|flies|drosophila|connectome|animals?|mice|helia)\b", re.I)
     found = [
         f"{path.relative_to(project)}: {match.group()}"
         for path in text_files(project)
@@ -145,6 +179,13 @@ def test_workflow_guide_matches_the_project(tmp_path: Path, answers: dict[str, b
     justfile = (project / "justfile").read_text(encoding="utf-8")
 
     recipes = set(re.findall(r"^([a-z][a-z-]*)(?: \*ARGS)?:", justfile, re.M))
+    others = [project / "README.md", project / "docs" / "platforms.md"]
+    others += (project / "notebooks").glob("*.ipynb")
+    for path in others:
+        named = re.findall(
+            r"(?:^|`|just\"?, \"?)just ([a-z][a-z-]*)", path.read_text("utf-8"), re.M
+        )
+        assert set(named) <= recipes, path
     used = set(re.findall(r"(?:^|`)just ([a-z][a-z-]*)", guide, re.M))
     assert {"ci", "evaluate", "predict"} <= used <= recipes
     on_card = set(re.findall(r"`just ([a-z][a-z-]*)", card))
@@ -171,6 +212,33 @@ def test_workflow_guide_matches_the_project(tmp_path: Path, answers: dict[str, b
     assert links <= headings
     scenarios = re.findall(r"^### (.+)", guide, re.M)
     assert all(f"[{title}](#" in guide for title in scenarios)
+
+
+@pytest.mark.parametrize("tracker", ["local", "wandb", "mlflow"])
+@pytest.mark.parametrize("answers", [MINIMAL, FULL], ids=["minimal", "full"])
+def test_what_goes_where_is_true(tmp_path: Path, answers: dict[str, bool], tracker: str) -> None:
+    """The table in the README names folders that exist, and that the layout check knows."""
+    project = render(tmp_path / "p", **answers, experiment_tracker=tracker)
+    readme = (project / "README.md").read_text(encoding="utf-8")
+    table = readme.split("## What goes where")[1].split("\n## ")[0]
+    rows = [line for line in table.splitlines() if line.startswith("| ")][2:]
+    paths = {path for row in rows for path in re.findall(r"`([\w.-]+/[^`\s]*)`", row)}
+    layout = (project / "src/my_ml_project/utils/layout.py").read_text(encoding="utf-8")
+    library_folders = (project / "src/my_ml_project/utils/paths.py").read_text(encoding="utf-8")
+    ignored = (project / ".gitignore").read_text(encoding="utf-8").splitlines()
+    made_later = ("runs/", "data/raw/", "deploy/model.onnx", "scripts/export_onnx.py")
+    assert len(paths) > 15
+    for path in paths:
+        top = path.split("/")[0]
+        assert f'"{top}"' in layout, path
+        if top == ".cache":
+            name = path.split("/")[1]
+            assert f'"{name}' in library_folders or name == "pufferlib", path
+        elif not path.startswith(made_later):
+            assert (project / path.split("<")[0]).exists(), path
+    assert {".cache/", "runs/*", "data/raw/*", "data/curated/*"} <= set(ignored)
+    for option, name in (("include_rl", "PufferLib"), ("include_edge_deploy", "the main model")):
+        assert (name in table) == answers[option]
 
 
 def test_awkward_text_is_escaped(tmp_path: Path) -> None:
@@ -216,13 +284,18 @@ def test_torch_index_isolation(tmp_path: Path) -> None:
     assert not (project / "uv.lock").exists()
 
 
-def test_curation_imports_are_banned_in_the_package(tmp_path: Path) -> None:
+def test_offline_imports_are_banned_in_the_package(tmp_path: Path) -> None:
     project = render(tmp_path / "p", **FULL)
-    source = "import nemo_curator\nimport ray\n\nprint(nemo_curator, ray)\n"
+    source = (
+        "import nemo_curator\nimport pufferlib\nimport ray\n\nprint(nemo_curator, pufferlib, ray)\n"
+    )
     (project / "src" / "my_ml_project" / "bad.py").write_text(source)
-    (project / "curation" / "pipelines" / "fine.py").write_text(source)
+    (project / "curation" / "pipelines" / "fine.py").write_text(
+        source.replace("pufferlib", "numpy")
+    )
+    (project / "rl" / "pipelines" / "fine.py").write_text("import pufferlib\n\nprint(pufferlib)\n")
     output = run(project, "ruff", "check", "--no-cache", "--output-format=concise", ".", ok=False)
-    assert output.count("TID251") == 2
+    assert output.count("TID251") == 3
     assert "fine.py" not in output
 
 
@@ -286,6 +359,7 @@ def check_that_gates_can_fail(project: Path) -> None:
     tests = ("uv", "run", "--no-sync", "pytest", "-q", "tests/test_architecture.py")
     layers = ("uv", "run", "--no-sync", "lint-imports", "--no-logo")
     types = ("uv", "run", "--no-sync", "ty", "check")
+    layout = ("just", "layout")
     upward = "\nfrom my_ml_project.training import losses  # noqa: E402, F401\n"
     mistakes = [
         (package / "models" / "system.py", upward, layers, "not allowed to import"),
@@ -293,10 +367,12 @@ def check_that_gates_can_fail(project: Path) -> None:
         (package / "utils" / "hashing.py", '\nCOUNT: int = "one"\n', types, "invalid-assignment"),
         (project / "configs/hardware/mps.yaml", "\nspeling: 1\n", tests, "speling"),
         (project / "TASK-stray.md", "x\n", tests, "TASK-stray.md"),
+        (project / "docs" / "model.pt", "x\n", layout, "docs/model.pt belongs in runs/"),
     ]
     run(project, *tests)
     run(project, *layers)
     run(project, *types)
+    run(project, *layout)
     for path, text, command, reason in mistakes:
         original = path.read_text(encoding="utf-8") if path.exists() else None
         path.write_text((original or "") + text, encoding="utf-8")
@@ -342,10 +418,16 @@ def test_minimal_project_works(tmp_path: Path) -> None:
     assert provenance["uv_lock_sha256"]
     assert provenance["git"] == {"commit": None, "dirty": True}  # no commit yet
 
-    # The default tracker works without an account.
-    train(project, "hardware=cpu_smoke", "tracking.enabled=true")
+    # The default tracker works without an account, and has the name of the folder.
+    train(project, "hardware=cpu_smoke", "tracking.enabled=true", "name=tracked")
     newest = newest_run(project)
-    assert list(newest.glob("wandb/offline-run-*"))
+    assert "_tracked_local_s42_nogit" in newest.name
+    (log,) = newest.glob("wandb/offline-run-*/run-*.wandb")
+    assert newest.name.encode() in log.read_bytes()
+    message = run(project, *TRAIN, "hardware=cpu_smoke", "hydra.run.dir=runs/x", ok=False)
+    assert "the code names the folder" in message and not (project / "runs" / "x").exists()
+    message = run(project, *TRAIN, "hardware=cpu_smoke", "name=My_run", ok=False)
+    assert "does not fit" in message
 
     # An interrupted run continues from its checkpoint.
     resume = f"resume={(newest / 'checkpoint.pt').relative_to(project).as_posix()}"
@@ -359,24 +441,38 @@ def test_minimal_project_works(tmp_path: Path) -> None:
 
     # Two methods over several seeds, on data that no choice was based on.
     for name, choice in (("a", "exp_000_trivial"), ("b", "exp_001_baseline")):
-        sweep = ("-m", "seed=1,2,3,4,5", f"hydra.sweep.dir=runs/sweeps/{name}")
+        sweep = ("-m", "seed=1,2,3,4,5", f"name=side-{name}")
         train(project, *sweep, "hardware=cpu_smoke", f"experiment={choice}")
-        for folder in sorted((project / "runs" / "sweeps" / name).glob("*/")):
+        for folder in sorted((project / "runs").glob(f"*_side-{name}_*/")):
             run_dir = folder.relative_to(project).as_posix()
             run(project, "just", "predict", "--run", run_dir, "--split", "test")
     files = {
         name: [
-            path.as_posix() for path in project.glob(f"runs/sweeps/{name}/*/predictions_test.jsonl")
+            path.as_posix() for path in project.glob(f"runs/*_side-{name}_*/predictions_test.jsonl")
         ]
         for name in ("a", "b")
     }
     report = run(
         project,
-        *("just", "evaluate", "--group-col", "group_id", "--out-report", "runs/sweeps/report.md"),
+        *("just", "evaluate", "--group-col", "group_id", "--out-report", "runs/smoke/seeds.md"),
         *("--baseline-preds", *files["a"], "--candidate-preds", *files["b"]),
     )
     assert "Samples: 64, in 16 independent groups" in report
     assert "Seeds: 1, 2, 3, 4, 5" in report
+
+    # The logbook ties the experiment to its runs, and says what is missing.
+    run(project, "just", "logbook", "new", "a-vs-b")
+    runs = [folder.relative_to(project).as_posix() for folder in project.glob("runs/*_side-*/")]
+    assert "Still to write" in run(project, "just", "logbook", "add", "a-vs-b", *runs)
+    status = run(project, "just", "logbook")
+    assert "a-vs-b: write Question" in status and "side-" not in status
+    (page,) = (project / "reports" / "logbook").glob("*.md")
+    text = page.read_text(encoding="utf-8")
+    page.write_text(text.replace("## Decision", "## Decision\n\nKeep a."), encoding="utf-8")
+    logbook_test = ("just", "test", "tests/test_logbook.py")
+    assert "a decision, but no Question" in run(project, *logbook_test, ok=False)
+    page.write_text(text, encoding="utf-8")
+    run(project, *logbook_test)
 
     for name, shift in (("a", 0.0), ("b", 0.2)):
         rows = [
@@ -445,6 +541,20 @@ def test_full_project_works(tmp_path: Path) -> None:
     script = ("uv", "run", "--no-sync", "python", "scripts/train.py", *training)
     assert "may not be used for training" in run(project, *script, ok=False)
     registry.write_text(text, encoding="utf-8")
+
+    # Reinforcement learning has its own environment too. PufferLib only runs on Linux.
+    if sys.platform == "linux":
+        run(project, "just", "rl-setup")
+        assert "skipped" not in run(project, "just", "rl-test").splitlines()[-1]
+        run(project, "just", "rl-train", "--train.total-timesteps", "65536")
+        run(project, "just", "rl-export")
+        assert list((project / "runs" / "rl").glob("*/policy.onnx"))
+    run(project, "uv", "run", "--no-sync", "python", "scripts/pack_runs.py", "--out", "../zips")
+    packed = {path.stem for path in (tmp_path / "zips").glob("*.zip")}
+    assert newest.name in packed and all(name.count("_") >= 4 for name in packed)
+
+    # After all of this, no library has left a file in the wrong place.
+    run(project, "just", "layout")
 
     push = (
         "uv run --no-sync python scripts/sync_hf.py push multimodal_v1 --repo-id me/data --dry-run"

@@ -14,8 +14,10 @@ license-files = ["LICENSE"]
 authors = [{ name = {{ author_name | to_json(ensure_ascii=False) }} }]
 # PyTorch is not listed here: it comes from the `cpu` or `cuda` extra below.
 dependencies = [
+  "datasets>=5.2",
+  "great-expectations>=1.25",
 {%- if include_hf_sync %}
-  "huggingface-hub>=0.34",
+  "huggingface-hub>=1.31",
 {%- endif %}
   "hydra-core>=1.3.2",
 {%- if experiment_tracker == 'mlflow' %}
@@ -28,6 +30,7 @@ dependencies = [
   "pyarrow>=17",
   "pydantic>=2.8",
   "scipy>=1.14",
+  "transformers>=5.27",
 {%- if experiment_tracker == 'wandb' %}
   "wandb>=0.19",
 {%- endif %}
@@ -49,6 +52,8 @@ Repository = "https://github.com/{{ github_username }}/{{ project_slug }}"
 dev = [
   "hypothesis>=6.120",
   "import-linter>=2.18",
+  "ipykernel>=6.29",
+  "matplotlib>=3.9",
   "nbstripout>=0.8",
   "pandas-stubs>=2.2",
   "pre-commit>=4.0",
@@ -119,6 +124,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "ANN001", "ANN002", "ANN003", 
 
 # The offline/online wall: curation frameworks stay in curation/.
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
+"pufferlib".msg = "PufferLib lives in rl/. Bring a policy over as ONNX."
 "nemo_curator".msg = "Curation code lives in curation/. Exchange data through shards and manifests."
 "ray".msg = "Curation code lives in curation/. Exchange data through shards and manifests."
 "pickle".msg = "Loading a pickle can run code. Use safetensors, Parquet or JSON."

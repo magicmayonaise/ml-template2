@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: {{ license }}
+"""Feature vectors from a pretrained Hugging Face model.
+
+Use them as one modality: compute them once, write them into shards, and set the size in
+`modality_dims`. The small model that you train then never needs the large one.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+import torch
+from torch import Tensor
+from transformers import AutoModel, PreTrainedModel
+
+
+def load_backbone(model_id: str, revision: str) -> PreTrainedModel:
+    """Load a frozen model. Only safetensors weights, and no code from the model's page."""
+    model = AutoModel.from_pretrained(
+        model_id, revision=revision, use_safetensors=True, trust_remote_code=False
+    )
+    return model.eval().requires_grad_(False)
+
+
+@torch.inference_mode()
+def embed(model: PreTrainedModel, inputs: Mapping[str, Tensor]) -> Tensor:
+    """Average the last layer over the tokens or image patches. Padding does not count.
+
+    `inputs` is what the model's tokenizer or image processor returns. The result has one row per
+    sample, on the CPU.
+    """
+    moved = {name: value.to(model.device) for name, value in inputs.items()}
+    hidden = model(**moved).last_hidden_state
+    mask = moved.get("attention_mask")
+    if mask is None or mask.shape != hidden.shape[:2]:
+        return hidden.mean(dim=1).float().cpu()
+    weights = mask.unsqueeze(-1).to(hidden.dtype)
+    return ((hidden * weights).sum(dim=1) / weights.sum(dim=1).clamp(min=1)).float().cpu()

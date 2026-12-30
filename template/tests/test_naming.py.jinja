@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: {{ license }}
+"""Every run has a name that fits, says what it is, and is used only once."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+from conftest import load_config
+
+from {{ package_name }}.training.loop import run_experiment
+from {{ package_name }}.utils import naming
+from {{ package_name }}.utils.naming import EXAMPLE, RunName
+from {{ package_name }}.utils.paths import ROOT
+
+sys.path.insert(0, str(ROOT / "scripts"))
+import pack_runs
+import train
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _here(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RUN_PLATFORM", "local")
+
+
+@pytest.mark.parametrize("job", [None, 0, 12])
+def test_a_name_survives_the_round_trip(job: int | None) -> None:
+    name = naming.new_name("gated-fusion", 7, job=job)
+    assert RunName.parse(str(name)) == name
+    assert str(RunName.parse(EXAMPLE)) == EXAMPLE
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "test",
+        "2026-12-30",
+        EXAMPLE.replace("local", "laptop"),
+        EXAMPLE.replace("exp001-baseline", "Exp001_baseline"),
+        EXAMPLE.replace("_s42", ""),
+        EXAMPLE.replace("20261230", "20261399"),
+        EXAMPLE + "-copy",
+        EXAMPLE + " (1)",
+    ],
+)
+def test_other_names_are_rejected(text: str) -> None:
+    with pytest.raises(ValueError, match=r"does not start|is not a run name"):
+        RunName.parse(text)
+
+
+def test_every_experiment_gives_a_label() -> None:
+    assert naming.label_of("exp_001_baseline") == "exp001-baseline"
+    for path in (ROOT / "configs" / "experiment").glob("*.yaml"):
+        assert naming.label_of(path.stem)
+    for label in ("My run", "a_b", "", "x" * 41):
+        with pytest.raises(ValueError, match="does not fit"):
+            naming.new_name(label, 1)
+
+
+def test_a_folder_has_to_describe_its_run(tmp_path: Path) -> None:
+    folder = tmp_path / "runs" / str(naming.new_name("gated", 7, job=3))
+    assert naming.check_run_dir(folder, "gated", 7) == folder.name
+    with pytest.raises(ValueError, match="has the seed 7, but this run has 8"):
+        naming.check_run_dir(folder, "gated", 8)
+    with pytest.raises(ValueError, match="has the label gated"):
+        naming.check_run_dir(folder, None, 7)
+    with pytest.raises(ValueError, match="not directly in runs"):
+        naming.check_run_dir(tmp_path / folder.name, "gated", 7)
+
+
+def test_the_platform_is_known(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RUN_PLATFORM", "kaggle")
+    assert naming.new_name(None, 1).platform == "kaggle"
+    monkeypatch.setenv("RUN_PLATFORM", "laptop")
+    with pytest.raises(ValueError, match="has to be one of"):
+        naming.new_name(None, 1)
+    monkeypatch.delenv("RUN_PLATFORM")
+    monkeypatch.setenv("COLAB_RELEASE_TAG", "x")
+    assert naming.platform() == "colab"
+
+
+@pytest.mark.parametrize(
+    "argument",
+    ["hydra.run.dir=runs/mean", "+hydra.run.dir=x", "hydra.sweep.dir=a", "hydra.sweep.subdir=1"],
+)
+def test_a_typed_folder_is_refused(argument: str) -> None:
+    with pytest.raises(SystemExit, match="name=gated"):
+        train.reject_typed_folders(["hardware=cpu_smoke", argument])
+    train.reject_typed_folders(["seed=1", "name=mean", "hydra.run.dir=runs/smoke/baseline"])
+
+
+def test_a_run_is_never_overwritten(tmp_path: Path) -> None:
+    config = load_config("hardware=cpu_smoke", "experiment=exp_000_trivial")
+    run_experiment(config, tmp_path / "run")
+    with pytest.raises(FileExistsError, match="already holds a run"):
+        run_experiment(config, tmp_path / "run")
+
+
+def test_each_run_is_packed_under_its_name(tmp_path: Path) -> None:
+    project, out = tmp_path / "project", tmp_path / "out"
+    names = [str(naming.new_name("mean", seed)) for seed in (1, 2)]
+    for path in (*(f"runs/{name}/model.pt" for name in names), "runs/smoke/x/model.pt"):
+        (project / path).parent.mkdir(parents=True)
+        (project / path).write_text("x", encoding="utf-8")
+    subprocess.run(["git", "init", "--quiet"], cwd=project, check=True)
+    (project / "reports").mkdir()
+    (project / "reports" / "new.md").write_text("x", encoding="utf-8")
+
+    packed = pack_runs.pack(out, project)
+    assert [path.stem for path in packed] == names
+    assert zipfile.ZipFile(packed[0]).namelist() == [f"runs/{names[0]}/model.pt"]
+    assert zipfile.ZipFile(packed[1]).namelist() == [f"runs/{names[1]}/model.pt", "reports/new.md"]
+    assert pack_runs.pack(out, project) == []

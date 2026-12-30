@@ -6,6 +6,9 @@ data/curated/*
 *.parquet
 *.tar
 
+# Downloads and builds of libraries: see src/{{ package_name }}/utils/paths.py
+.cache/
+
 # Runs, weights and arrays
 runs/*
 !runs/.gitkeep
@@ -33,6 +36,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .hypothesis/
+.import_linter_cache/
 .ipynb_checkpoints/
 dist/
 

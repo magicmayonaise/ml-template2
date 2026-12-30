@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: {{ license }}
+"""The logbook ties every experiment to its runs, and trackers can sort the runs."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+from conftest import load_config
+
+from {{ package_name }}.training.loop import run_experiment
+from {{ package_name }}.utils import naming
+from {{ package_name }}.utils.paths import ROOT
+
+sys.path.insert(0, str(ROOT / "scripts"))
+import logbook
+
+pytestmark = pytest.mark.unit
+
+
+def test_every_page_of_this_project_holds_together() -> None:
+    pages = (ROOT / "reports" / "logbook").glob("*.md")
+    assert not [problem for page in pages for problem in logbook.problems(page)]
+
+
+def make_run(root: Path, label: str, seed: int) -> Path:
+    overrides = ["hardware=cpu_smoke", f"name={label}", f"seed={seed}"]
+    config = load_config(*overrides)
+    folder = root / "runs" / str(naming.new_name(label, seed))
+    group = naming.group_of(label, config.model_dump(mode="json"))
+    run_experiment(config, folder, labels=naming.Labels(folder.name, group))
+    (folder / ".hydra").mkdir()
+    text = "".join(f"- {option}\n" for option in [*overrides, "model.fusion=mean"])
+    (folder / ".hydra" / "overrides.yaml").write_text(text, encoding="utf-8")
+    return folder
+
+
+def test_a_page_from_the_question_to_the_decision(tmp_path: Path) -> None:
+    folder = tmp_path / "logbook"
+    page = logbook.new(folder, "gated-vs-mean")
+    assert logbook.missing(page.read_text(encoding="utf-8")) == list(logbook.PROMPTS)
+    assert not logbook.problems(page)
+    with pytest.raises(SystemExit, match="exists"):
+        logbook.new(folder, "gated-vs-mean")
+
+    first, second = (make_run(tmp_path, "mean", seed) for seed in (1, 2))
+    lost = f"Runs on no page:\n  {first.name}\n  {second.name}"
+    assert lost in logbook.overview(folder, tmp_path)
+    logbook.add(folder, "gated-vs-mean", [first])
+    once = logbook.add(folder, "gated-vs-mean", [second]).read_text(encoding="utf-8")
+    assert logbook.run_names(once) == [first.name, second.name]
+    assert once.count("`hardware=cpu_smoke name=mean model.fusion=mean`") == 1
+    assert "accuracy 0." in once or "accuracy 1." in once
+    assert logbook.add(folder, "gated-vs-mean", [first]).read_text(encoding="utf-8") == once
+    assert "on no page" not in logbook.overview(folder, tmp_path)
+
+    # A decision without the parts before it is an error.
+    head, decision = once.rsplit(logbook.OPEN, 1)
+    page.write_text(f"{head}Keep mean fusion.{decision}", encoding="utf-8")
+    (problem,) = logbook.problems(page)
+    assert "a decision, but no Question, Prediction, Result" in problem
+    complete = page.read_text(encoding="utf-8").replace(logbook.OPEN, "Yes.")
+    page.write_text(complete, encoding="utf-8")
+    assert not logbook.problems(page)
+    assert "gated-vs-mean: decided" in logbook.overview(folder, tmp_path)
+
+
+def test_broken_pages_are_found(tmp_path: Path) -> None:
+    page = logbook.new(tmp_path, "tubes")
+    text = page.read_text(encoding="utf-8").replace("## Prediction", "## Guess")
+    page.write_text(text.replace(logbook.START, f"{logbook.START}\n| `x` | `y` | z |"), "utf-8")
+    found = " ".join(logbook.problems(page.rename(tmp_path / "My page.md")))
+    assert "not named" in found and "no part Prediction" in found and "x is not a run name" in found
+    with pytest.raises(FileNotFoundError, match="no finished run"):
+        logbook.read_run(tmp_path / naming.EXAMPLE)
+
+
+def test_only_seeds_share_a_group() -> None:
+    def group(*overrides: str) -> str:
+        config = load_config("hardware=cpu_smoke", *overrides)
+        return naming.group_of("mean", config.model_dump(mode="json"))
+
+    first = group("seed=1")
+    assert first.startswith("mean-")
+    assert group("seed=2", "name=mean", "tracking.tags=[pilot]", "resume=x.pt") == first
+    assert group("seed=1", "train.learning_rate=0.1") != first
+
+
+def test_tags_say_where_and_how(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RUN_PLATFORM", "kaggle")
+    monkeypatch.setattr(naming, "code_version", lambda: "48e0a4e-dirty")
+    assert naming.tags_for("cloud_t4", None, "kaggle") == ("kaggle", "uncommitted", "cloud_t4")

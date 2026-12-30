@@ -1,0 +1,11 @@
+# @package _global_
+# SPDX-License-Identifier: {{ license }}
+# The T4 of Kaggle and Google Colab, with 16 GB. It has no native bf16, so AMP uses fp16.
+determinism: warn
+
+hardware:
+  device: cuda
+  amp: fp16
+  batch_size: 64
+  grad_accum_steps: 1
+  num_workers: 2

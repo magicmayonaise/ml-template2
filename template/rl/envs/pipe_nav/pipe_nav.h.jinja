@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: {{ license }}
+/* PipeNav: drive to the end of a straight tube, then reverse out, without touching the wall.
+ *
+ * A top-down view with made-up numbers. Lengths are in tube radii, so the wall is at y = -1 and
+ * y = 1. The robot steers like a car: it only turns while it moves, and steering is mirrored in
+ * reverse. Replace the constants once you have measured the real robot.
+ *
+ * Define PIPE_NAV_HEADLESS to compile it without raylib, as the tests do.
+ */
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#ifndef PIPE_NAV_HEADLESS
+#include "raylib.h"
+#endif
+
+#define PIPE_NAV_OBS 7
+#define PIPE_NAV_SPEED 0.5f // radii per step
+#define PIPE_NAV_TURN 0.08f // radians per step at full steering
+
+// PufferLib averages every field over the episodes that start at the entrance. Only floats, with `n` last.
+typedef struct {
+    float perf;           // share of episodes that got back out
+    float score;          // share of the way: 0.5 at the far end, 1 when back out
+    float episode_return;
+    float episode_length;
+    float wall_hits;      // share of episodes that touched the wall
+    float n;
+} Log;
+
+typedef struct {
+    // PufferLib sets these.
+    Log log;
+    float* observations;
+    float* actions; // [drive, steer], each 0, 1 or 2 for back/none/forward and left/none/right
+    float* rewards;
+    float* terminals;
+    int num_agents;
+    unsigned int rng;
+    // Settings, from configs/pipe_nav.ini.
+    float tube_length;
+    float slip; // largest random turn per step, in radians
+    int max_steps;
+    float wall_cost; // taken off when the robot touches the wall
+    float time_cost; // taken off at every step, so that stopping does not pay
+    float practice;  // share of episodes that start partway, so it also learns the way back
+    // State.
+    float x;       // along the tube
+    float y;       // across it
+    float heading; // 0 points into the tube
+    int returning;
+    int tick;
+    int practicing; // started partway, so it is not counted in the log
+    float episode_return;
+} PipeNav;
+
+static float pipe_nav_uniform(PipeNav* env, float limit) {
+    return limit * (2.0f * (float)rand_r(&env->rng) / (float)RAND_MAX - 1.0f);
+}
+
+static float pipe_nav_progress(const PipeNav* env) {
+    float there = env->x / env->tube_length;
+    return env->returning ? 1.0f - 0.5f * there : 0.5f * there;
+}
+
+static void pipe_nav_observe(PipeNav* env) {
+    float* obs = env->observations;
+    obs[0] = env->y;
+    obs[1] = sinf(env->heading);
+    obs[2] = cosf(env->heading);
+    obs[3] = env->x / env->tube_length;
+    obs[4] = pipe_nav_progress(env);
+    obs[5] = (float)env->returning;
+    obs[6] = (float)env->tick / (float)env->max_steps;
+}
+
+void c_reset(PipeNav* env) {
+    env->x = 0.0f;
+    env->y = pipe_nav_uniform(env, 0.3f);
+    env->heading = pipe_nav_uniform(env, 0.1f);
+    env->returning = 0;
+    env->practicing = (float)rand_r(&env->rng) / (float)RAND_MAX < env->practice;
+    if (env->practicing) {
+        env->x = env->tube_length * (float)rand_r(&env->rng) / (float)RAND_MAX;
+        env->returning = rand_r(&env->rng) % 2;
+    }
+    env->tick = 0;
+    env->episode_return = 0.0f;
+    pipe_nav_observe(env);
+}
+
+void c_step(PipeNav* env) {
+    float drive = env->actions[0] - 1.0f;
+    float steer = env->actions[1] - 1.0f;
+    float before = pipe_nav_progress(env);
+
+    env->tick += 1;
+    env->heading += steer * PIPE_NAV_TURN * drive;
+    if (drive != 0.0f) {
+        env->heading += pipe_nav_uniform(env, env->slip);
+    }
+    env->x += drive * PIPE_NAV_SPEED * cosf(env->heading);
+    env->y += drive * PIPE_NAV_SPEED * sinf(env->heading);
+
+    int hit = fabsf(env->y) > 1.0f;
+    int finished = 0;
+    if (!env->returning) {
+        env->x = fmaxf(env->x, 0.0f); // the launcher is behind the robot
+        if (env->x >= env->tube_length) {
+            env->x = env->tube_length;
+            env->returning = 1;
+        }
+    } else {
+        env->x = fminf(env->x, env->tube_length);
+        if (env->x <= 0.0f) {
+            env->x = 0.0f;
+            finished = !hit;
+        }
+    }
+
+    // Progress adds up to 1 over a whole trip, and getting out adds another 1.
+    float reward = pipe_nav_progress(env) - before - env->time_cost;
+    reward += finished ? 1.0f : 0.0f;
+    reward -= hit ? env->wall_cost : 0.0f;
+    env->rewards[0] = reward;
+    env->episode_return += reward;
+
+    int done = hit || finished || env->tick >= env->max_steps;
+    env->terminals[0] = done ? 1.0f : 0.0f;
+    if (done && !env->practicing) {
+        env->log.perf += (float)finished;
+        env->log.score += pipe_nav_progress(env);
+        env->log.episode_return += env->episode_return;
+        env->log.episode_length += (float)env->tick;
+        env->log.wall_hits += (float)hit;
+        env->log.n += 1.0f;
+    }
+    if (done) {
+        c_reset(env);
+        return;
+    }
+    pipe_nav_observe(env);
+}
+
+#ifndef PIPE_NAV_HEADLESS
+void c_render(PipeNav* env) {
+    const int width = 1080;
+    const int height = 240;
+    const int margin = 60;
+    const float scale = (float)(width - 2 * margin) / env->tube_length;
+    const float radius = 70.0f;
+    if (!IsWindowReady()) {
+        InitWindow(width, height, "PipeNav");
+        SetTargetFPS(30);
+    }
+    if (IsKeyDown(KEY_ESCAPE)) {
+        exit(0);
+    }
+    int middle = height / 2;
+    Vector2 robot = {(float)margin + env->x * scale, (float)middle + env->y * radius};
+    BeginDrawing();
+    ClearBackground((Color){239, 241, 245, 255});
+    DrawRectangle(margin, middle - (int)radius, width - 2 * margin, 2 * (int)radius,
+        (Color){204, 208, 218, 255});
+    DrawRectangleLines(margin, middle - (int)radius, width - 2 * margin, 2 * (int)radius,
+        (Color){76, 79, 105, 255});
+    DrawRectanglePro((Rectangle){robot.x, robot.y, 34, 18}, (Vector2){17, 9},
+        env->heading * RAD2DEG, env->returning ? (Color){254, 100, 11, 255}
+                                               : (Color){30, 102, 245, 255});
+    DrawText(env->returning ? "Reversing out" : "Driving in", margin, 12, 20,
+        (Color){76, 79, 105, 255});
+    EndDrawing();
+}
+
+void c_close(PipeNav* env) {
+    (void)env;
+    if (IsWindowReady()) {
+        CloseWindow();
+    }
+}
+#endif

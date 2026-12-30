@@ -11,6 +11,9 @@ import argparse
 from collections.abc import Sequence
 from pathlib import Path
 
+import {{ package_name }}  # noqa: F401  # first, because it sets Hugging Face's folders
+
+# isort: split
 from huggingface_hub import CommitOperationAdd, HfApi, hf_hub_download
 from omegaconf import OmegaConf
 

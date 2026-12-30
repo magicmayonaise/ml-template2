@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: {{ license }}
+"""The environments behave, and one short run goes through the whole pipeline."""
+
+import configparser
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+import run
+from {{ package_name }}.utils.naming import RunName
+
+ENVS = run.environments()
+
+
+@pytest.mark.skipif(shutil.which("gcc") is None, reason="needs gcc")
+@pytest.mark.parametrize("name", ENVS)
+def test_environment_rules(name: str, tmp_path: Path) -> None:
+    source = run.RL / "tests" / f"{name}_test.c"
+    assert source.is_file(), f"write {source.name}: see pipe_nav_test.c"
+    flags = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-g", "-fsanitize=address,undefined"]
+    program = tmp_path / name
+    include = f"-I{run.RL / 'envs' / name}"
+    subprocess.run(["gcc", *flags, include, source, "-lm", "-o", program], check=True)
+    result = subprocess.run([program], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("name", ENVS)
+def test_settings_match_the_environment(name: str) -> None:
+    ini = configparser.ConfigParser()
+    ini.read(run.RL / "configs" / f"{name}.ini")
+    assert ini["base"]["env_name"] == name
+    binding = (run.RL / "envs" / name / "binding.c").read_text(encoding="utf-8")
+    needed = {line.split('"')[1] for line in binding.splitlines() if "dict_get(kwargs" in line}
+    assert needed == set(ini["env"])
+    observations, actions = run.interface(name)
+    assert observations > 0 and all(size > 1 for size in actions)
+
+
+def test_pufferlib_options_keep_their_values() -> None:
+    line = "train --env.slip 0.04 pipe_nav --wandb --device cpu --train.seed=1"
+    ours, theirs = run.split_options(line.split())
+    assert ours == ["train", "pipe_nav", "--device", "cpu"]
+    assert theirs == ["--env.slip", "0.04", "--wandb", "--train.seed=1"]
+
+
+@pytest.mark.parametrize(
+    ("extra", "seed"),
+    [([], 42), (["--train.seed", "3"], 3), (["--train.seed=4", "--env.slip", "0.1"], 4)],
+)
+def test_the_name_has_the_seed_that_trains(
+    extra: list[str], seed: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "default.ini").write_text("[train]\nseed = 42\n", encoding="utf-8")
+    monkeypatch.setattr(run, "SOURCE", tmp_path)
+    monkeypatch.setattr(run, "RUNS", tmp_path / "runs")
+    folder = run.new_run_dir("pipe_nav", extra)
+    assert RunName.parse(folder.name).seed == seed
+    with pytest.raises(FileExistsError):
+        run.new_run_dir("pipe_nav", extra)
+
+
+def test_seeds_share_a_group_and_other_options_do_not(tmp_path: Path) -> None:
+    def group(*extra: str) -> tuple[str, list[str]]:
+        found, options = run.labels("train", "pipe_nav", "cpu", tmp_path, extra)
+        return found["WANDB_RUN_GROUP"], options
+
+    first = group("--env.slip", "0.1", "--train.seed", "1")
+    assert first == group("--train.seed=2", "--env.slip", "0.1")
+    assert first[1] == ["--env.slip", "0.1"]
+    assert group("--env.slip", "0.2")[0] != first[0]
+
+
+def test_constellation_says_when_there_are_too_few_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run, "RUNS", tmp_path)
+    monkeypatch.setattr(run, "fetch", lambda: None)
+    with pytest.raises(SystemExit, match="rl-sweep"):
+        run.constellation(open_window=False)
+
+
+@pytest.mark.slow
+def test_train_and_export(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Everything a run writes stays in its own folder."""
+    monkeypatch.setattr(run, "RUNS", tmp_path / "runs" / "rl")
+    monkeypatch.setattr(run, "ROOT", tmp_path)
+    small = ["--train.total-timesteps", "65536", "--eval-episodes", "50", "--train.seed", "7"]
+    folder = run.train("pipe_nav", "cpu", small, track=True)
+    assert {path.name for path in folder.iterdir()} == {"checkpoints", "logs", "run.json", "wandb"}
+    name = RunName.parse(folder.name)
+    assert folder.parent == run.RUNS and (name.label, name.seed) == ("pipe-nav", 7)
+    assert [path.stem for path in folder.glob("logs/*/*")] == [folder.name]
+    facts = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+    assert facts["pufferlib_commit"] == run.PINS["commit"]
+    (log,) = folder.glob("wandb/offline-run-*/run-*.wandb")
+    labels = log.read_bytes()
+    assert all(word.encode() in labels for word in (folder.name, facts["group"], "rl", "train"))
+    assert run.export(folder.relative_to(tmp_path)) == folder / "policy.onnx"

@@ -1,0 +1,214 @@
+# SPDX-License-Identifier: {{ license }}
+"""Keep one page per experiment: the question, the prediction, the runs, the result, the decision.
+
+just logbook new gated-vs-mean                              before you train
+just logbook add gated-vs-mean runs/*_mean_* runs/*_gated_*   after you train
+just logbook                                                what is still open
+
+`new` writes reports/logbook/<date>_<label>.md. `add` fills in the table of runs and the options
+that repeat them, and can be used again after more runs. The words are yours.
+"""
+
+import argparse
+import json
+import re
+import shlex
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from {{ package_name }}.utils import naming
+from {{ package_name }}.utils.paths import ROOT
+
+OPEN = "_To be written._"
+START = "<!-- just logbook add writes everything from here ... -->"
+END = "<!-- ... to here -->"
+PROMPTS = {
+    "Question": "One sentence, with the metric and the data.",
+    "Prediction": "What do you expect, and which result would prove you wrong?",
+    "Runs": "",
+    "Result": "What the numbers say, with a link to the report in reports/eval/.",
+    "Decision": "What you do next because of it. A lasting decision also goes to docs/adr/.",
+}
+BEFORE = ("Question", "Prediction")
+
+
+@dataclass(frozen=True)
+class Row:
+    """What the logbook keeps of one run. `runs/` is not in git, so this has to be enough."""
+
+    name: str
+    group: str
+    score: str
+    options: str
+
+
+def page(label: str, today: str) -> str:
+    lines = [f"# {label}", "", f"Started {today}. Write the first two parts before you train."]
+    for title, prompt in PROMPTS.items():
+        lines += ["", f"## {title}", ""]
+        if title == "Runs":
+            lines += [START, "", OPEN, "", END]
+        else:
+            lines += [f"> {prompt}", "", OPEN]
+    return "\n".join(lines) + "\n"
+
+
+def sections(text: str) -> dict[str, str]:
+    """Return the text under each heading, without the prompts."""
+    parts = re.split(r"^## (.+)$", text, flags=re.M)
+    found = dict(zip(parts[1::2], parts[2::2], strict=True))
+    return {
+        title: "\n".join(line for line in body.splitlines() if not line.startswith((">", "<!--")))
+        for title, body in found.items()
+    }
+
+
+def missing(text: str) -> list[str]:
+    """The parts that are not written yet."""
+    found = sections(text)
+    return [title for title in PROMPTS if found.get(title, "").strip() in ("", OPEN)]
+
+
+def problems(path: Path) -> list[str]:
+    """What is wrong with a page. An unfinished page is fine, a decision without reasons is not."""
+    text = path.read_text(encoding="utf-8")
+    found = []
+    if not naming.is_page_name(path.name):
+        found.append("the file is not named <date>_<label>.md")
+    lost = [title for title in PROMPTS if title not in sections(text)]
+    if lost:
+        found.append(f"it has no part {', '.join(lost)}")
+    open_parts = missing(text)
+    if "Decision" not in open_parts and open_parts:
+        found.append(f"it has a decision, but no {', '.join(open_parts)}")
+    wrong = [name for name in run_names(text) if not naming.is_run_name(name)]
+    found += [f"{name} is not a run name" for name in wrong]
+    return [f"{path.name}: {problem}" for problem in found]
+
+
+def run_names(text: str) -> list[str]:
+    return re.findall(r"^\| `([^`]+)` \|", sections(text).get("Runs", ""), re.M)
+
+
+def read_run(folder: Path) -> Row:
+    """Read a finished run of scripts/train.py{% if include_rl %} or of rl/pipelines/run.py{% endif %}."""
+    name = str(naming.RunName.parse(folder.resolve().name))
+    summary, options = folder / "summary.json", folder / ".hydra" / "overrides.yaml"
+    if summary.is_file():
+        facts = _read(summary)
+        scores = {key[4:]: facts[key] for key in ("val_accuracy", "val_log_likelihood")}
+        text = options.read_text(encoding="utf-8") if options.is_file() else ""
+        used = [line[2:].strip("'\"") for line in text.splitlines() if line.startswith("- ")]
+        used = [option for option in used if not option.startswith("seed=")]
+        return Row(name, facts["group"], _join(scores), shlex.join(used))
+{%- if include_rl %}
+    facts = _read(folder / "run.json") if (folder / "run.json").is_file() else {}
+    logs = [_read(path) for path in sorted(folder.glob("logs/*/*.json"))]
+    if facts and logs:
+        best = max(log["metrics"]["env/score"][-1] for log in logs)
+        scores = {"score" if len(logs) == 1 else f"best score of {len(logs)}": best}
+        return Row(name, facts["group"], _join(scores), shlex.join(facts["options"]))
+{%- endif %}
+    raise FileNotFoundError(f"{folder} holds no finished run")
+
+
+def table(rows: Sequence[Row]) -> str:
+    lines = ["| Run | Group | Scores |", "| --- | --- | --- |"]
+    lines += [f"| `{row.name}` | `{row.group}` | {row.score} |" for row in rows]
+    lines += ["", "Options that repeat each group, with the seed and code version of the run:", ""]
+    options = {row.group: row.options for row in rows}
+    lines += [f"- `{group}`: `{text}`" for group, text in options.items()]
+    return "\n".join(lines)
+
+
+def new(folder: Path, label: str) -> Path:
+    naming.check_label(label)
+    if found := _pages(folder, label):
+        raise SystemExit(f"{found[0].name} exists. Write there, or choose another label")
+    today = datetime.now(UTC)
+    path = folder / f"{today:%Y%m%d}_{label}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(page(label, f"{today:%Y-%m-%d}"), encoding="utf-8", newline="\n")
+    return path
+
+
+def add(folder: Path, label: str, runs: Sequence[Path]) -> Path:
+    """Write the runs into the page. Runs that are there already stay, even without a folder."""
+    if not (found := _pages(folder, label)):
+        raise SystemExit(f"no page for {label}: start one with `just logbook new {label}`")
+    path = found[0]
+    text = path.read_text(encoding="utf-8")
+    before, _, rest = text.partition(START)
+    old, _, after = rest.partition(END)
+    if not after:
+        raise SystemExit(f"{path.name} has lost the two comment lines around its runs")
+    rows = {row.name: row for row in [*_rows(old), *map(read_run, runs)]}
+    body = table([rows[name] for name in sorted(rows)])
+    path.write_text(f"{before}{START}\n\n{body}\n\n{END}{after}", encoding="utf-8", newline="\n")
+    return path
+
+
+def overview(folder: Path, root: Path) -> str:
+    """One line per page, and the runs that are on no page."""
+    lines, known = [], set()
+    for path in _pages(folder):
+        text = path.read_text(encoding="utf-8")
+        known |= set(run_names(text))
+        todo = missing(text)
+        lines.append(f"{path.stem}: {'write ' + ', '.join(todo) if todo else 'decided'}")
+    finished = [path.parent.name for path in (root / "runs").glob("*/summary.json")]
+{%- if include_rl %}
+    finished += [path.parent.name for path in (root / "runs" / "rl").glob("*/run.json")]
+{%- endif %}
+    lost = sorted(name for name in finished if naming.is_run_name(name) and name not in known)
+    lines = lines or ["No experiments yet. Start one with `just logbook new <label>`"]
+    if lost:
+        lines += ["", "Runs on no page:", *(f"  {name}" for name in lost)]
+    return "\n".join(lines)
+
+
+def _pages(folder: Path, label: str = "*") -> list[Path]:
+    return sorted(folder.glob(f"[0-9]*_{label}.md"))
+
+
+def _rows(block: str) -> list[Row]:
+    options = dict(re.findall(r"^- `([^`]+)`: `([^`]*)`$", block, re.M))
+    found = re.findall(r"^\| `([^`]+)` \| `([^`]+)` \| (.*) \|$", block, re.M)
+    return [Row(name, group, score, options.get(group, "")) for name, group, score in found]
+
+
+def _join(scores: dict[str, float]) -> str:
+    return ", ".join(f"{name} {value:.4f}" for name, value in scores.items())
+
+
+def _read(path: Path) -> Any:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Keep one page per experiment.")
+    commands = parser.add_subparsers(dest="command")
+    command = commands.add_parser("new", help="start a page before you train")
+    command.add_argument("label", help="such as gated-vs-mean")
+    command = commands.add_parser("add", help="write finished runs into a page")
+    command.add_argument("label")
+    command.add_argument("runs", type=Path, nargs="+", help="run folders")
+    args = parser.parse_args(argv)
+    folder = ROOT / "reports" / "logbook"
+    if args.command == "new":
+        path = new(folder, args.label)
+        print(f"Wrote {path.relative_to(ROOT)}. Open it, and write the question and the prediction")
+    elif args.command == "add":
+        path = add(folder, args.label, args.runs)
+        todo = missing(path.read_text(encoding="utf-8"))
+        rest = f"Still to write: {', '.join(todo)}" if todo else "The page is complete"
+        print(f"Updated {path.relative_to(ROOT)}. {rest}")
+    else:
+        print(overview(folder, ROOT))
+
+
+if __name__ == "__main__":
+    main()
