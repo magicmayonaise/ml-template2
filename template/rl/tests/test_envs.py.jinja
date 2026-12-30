@@ -64,6 +64,17 @@ def test_the_name_has_the_seed_that_trains(
         run.new_run_dir("pipe_nav", extra)
 
 
+def test_seeds_share_a_group_and_other_options_do_not(tmp_path: Path) -> None:
+    def group(*extra: str) -> tuple[str, list[str]]:
+        found, options = run.labels("train", "pipe_nav", "cpu", tmp_path, extra)
+        return found["WANDB_RUN_GROUP"], options
+
+    first = group("--env.slip", "0.1", "--train.seed", "1")
+    assert first == group("--train.seed=2", "--env.slip", "0.1")
+    assert first[1] == ["--env.slip", "0.1"]
+    assert group("--env.slip", "0.2")[0] != first[0]
+
+
 def test_constellation_says_when_there_are_too_few_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -86,4 +97,7 @@ def test_train_and_export(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> No
     assert [path.stem for path in folder.glob("logs/*/*")] == [folder.name]
     facts = json.loads((folder / "run.json").read_text(encoding="utf-8"))
     assert facts["pufferlib_commit"] == run.PINS["commit"]
+    (log,) = folder.glob("wandb/offline-run-*/run-*.wandb")
+    labels = log.read_bytes()
+    assert all(word.encode() in labels for word in (folder.name, facts["group"], "rl", "train"))
     assert run.export(folder.relative_to(tmp_path)) == folder / "policy.onnx"

@@ -75,6 +75,10 @@ predict *ARGS: _env
 evaluate *ARGS: _env
     uv run python scripts/evaluate.py {% raw %}{{ ARGS }}{% endraw %}
 
+# Keep one page per experiment in reports/logbook/. Alone, it shows what is still open
+logbook *ARGS: _env
+    uv run python scripts/logbook.py {% raw %}{{ ARGS }}{% endraw %}
+
 # Download a public dataset into data/raw/
 fetch-data *ARGS: _env
     uv run python scripts/fetch_dataset.py {% raw %}{{ ARGS }}{% endraw %}

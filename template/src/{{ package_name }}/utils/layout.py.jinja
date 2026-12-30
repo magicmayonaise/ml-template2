@@ -12,7 +12,7 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 
-from {{ package_name }}.utils.naming import EXAMPLE, is_run_name
+from {{ package_name }}.utils.naming import EXAMPLE, is_page_name, is_run_name
 from {{ package_name }}.utils.paths import ROOT
 
 FOLDERS = frozenset(
@@ -141,7 +141,7 @@ def _files(root: Path) -> Iterator[PurePosixPath]:
         yield from (here / name for name in files)
 
 
-def _misnamed_runs(root: Path) -> Iterator[str]:
+def _misnamed(root: Path) -> Iterator[str]:
     for parent, others in RUN_FOLDERS.items():
         for path in (root / parent).glob("*"):
             where = path.relative_to(root).as_posix()
@@ -150,11 +150,14 @@ def _misnamed_runs(root: Path) -> Iterator[str]:
                     yield f"{where} belongs in the folder of its run"
             elif path.name not in others and not is_run_name(path.name):
                 yield f"{where}/ is not named like a run, for example {EXAMPLE}"
+    for path in (root / "reports" / "logbook").glob("*"):
+        if path.name != ".gitkeep" and not is_page_name(path.name):
+            yield f"{path.relative_to(root).as_posix()} is not named by `just logbook new`"
 
 
 def find_misplaced(root: Path = ROOT) -> list[str]:
     """Return one line per misplaced file or folder, saying where it belongs."""
-    problems = list(_misnamed_runs(root))
+    problems = list(_misnamed(root))
     for path in _files(root):
         home = SPILLS.get(path.name)
         allowed = TYPES.get(path.suffix)

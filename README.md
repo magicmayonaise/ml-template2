@@ -22,6 +22,7 @@ just ci          # check, test, and train two small models
 - A small working multimodal model that handles missing modalities, with a training loop that supports fp16, bf16 and gradient accumulation.
 - One fixed place for the files of every library, both the ones it needs and the ones it writes. A test names every misplaced file.
 - One name for every run, on its folder, in Weights & Biases and on the files from Kaggle and Colab: `20261230-222530_exp001-baseline_kaggle_s42_48e0a4e`. The code builds and checks it.
+- Labels in Weights & Biases or MLflow that join the seeds of one experiment, and a logbook with one page per experiment.
 - Public datasets and pretrained models from Hugging Face, pinned to an exact commit.
 - Great Expectations rules that check raw data before any code uses it.
 - `rl/`, a separate project with PufferLib 4.0: a first environment in C (drive through a tube and reverse out), training, sweeps, ONNX export and Constellation.
@@ -93,7 +94,8 @@ my-project/
 │   ├── curation/          # Drop reports (include_curator)
 │   ├── data_quality/      # Results of the Great Expectations checks
 │   ├── eda/               # Figures and tables from exploring data
-│   └── eval/              # Model comparisons
+│   ├── eval/              # Model comparisons
+│   └── logbook/           # One page per experiment: question, runs, result, decision
 ├── rl/                    # Separate uv project for PufferLib (include_rl)
 │   ├── configs/           # Settings per environment, and the PufferLib version
 │   ├── envs/              # One folder per environment, in C

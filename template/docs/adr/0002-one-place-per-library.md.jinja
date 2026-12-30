@@ -9,7 +9,7 @@ Hugging Face, Weights & Biases, Great Expectations and PufferLib each write file
 ## Decision
 
 - Inputs are committed next to similar inputs: rules for raw data in `data/expectations/`, beside `data/manifests/`.
-- Results of a run go into its run folder. Results to keep go to `reports/`.
+- Results of a run go into its run folder. Results to keep go to `reports/`, with one page per experiment in `reports/logbook/`.
 - Everything that can be downloaded or built again goes to `.cache/`.
 - `utils/paths.py` sets the folders when the package is imported, before the libraries read them. An environment variable that you set yourself wins.
 - Great Expectations runs without its own project folder, so there is no `gx/`.

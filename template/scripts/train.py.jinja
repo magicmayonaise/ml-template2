@@ -20,17 +20,17 @@ from omegaconf import DictConfig, OmegaConf
 
 from {{ package_name }}.contracts import RunConfig
 from {{ package_name }}.training.loop import run_experiment
-from {{ package_name }}.utils.naming import check_run_dir, label_of, new_name
+from {{ package_name }}.utils import naming
 
 SMOKE = Path("runs/smoke")  # `just smoke` writes here every time, so CI can find the results
 
 
 def label_for(name: str | None, experiment: str | None) -> str | None:
-    return label_of(experiment) if name is None and experiment else name
+    return naming.label_of(experiment) if name is None and experiment else name
 
 
 def run_name(name: str | None, experiment: str | None, seed: int) -> str:
-    return str(new_name(label_for(name, experiment), seed))
+    return str(naming.new_name(label_for(name, experiment), seed))
 
 
 # configs/train.yaml uses this for hydra.run.dir and hydra.sweep.subdir.
@@ -57,12 +57,26 @@ def main(cfg: DictConfig) -> None:
     config = RunConfig.model_validate(raw)
     runtime = HydraConfig.get().runtime
     run_dir = Path(runtime.output_dir)
-    label = label_for(config.name, runtime.choices.get("experiment"))
-    smoke = run_dir.parent == SMOKE.resolve() and runtime.choices["hardware"] == "cpu_smoke"
-    name = str(new_name(label, config.seed))
+    choices = runtime.choices
+    label = label_for(config.name, choices.get("experiment"))
+    trial = choices["hardware"] == "cpu_smoke"  # two steps, only to see that it works
+    smoke = trial and run_dir.parent == SMOKE.resolve()
+    name = str(naming.new_name(label, config.seed))
     if not smoke:
-        name = check_run_dir(run_dir, label, config.seed)
-    for key, value in run_experiment(config, run_dir, name=name, overwrite=smoke).items():
+        name = naming.check_run_dir(run_dir, label, config.seed)
+    labels = naming.Labels(
+        name=name,
+        group=naming.group_of(label, config.model_dump(mode="json")),
+        job_type="smoke" if trial else "train",
+        tags=naming.tags_for(
+            choices["hardware"],
+            choices["data"],
+            "baseline" if config.model.kind == "trivial" else None,
+            "resumed" if config.resume else None,
+            *config.tracking.tags,
+        ),
+    )
+    for key, value in run_experiment(config, run_dir, labels=labels, overwrite=smoke).items():
         print(f"{key}: {value}")
     print(f"run_dir: {run_dir}")
 

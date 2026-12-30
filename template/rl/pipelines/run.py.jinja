@@ -34,7 +34,7 @@ from typing import Any
 RL = Path(__file__).resolve().parents[1]
 ROOT = RL.parent
 sys.path.insert(0, str(ROOT / "src"))
-from {{ package_name }}.utils.naming import RunName, label_of, new_name  # noqa: E402
+from {{ package_name }}.utils import naming  # noqa: E402
 
 RUNS = ROOT / "runs" / "rl"
 PINS = tomllib.loads((RL / "configs" / "pufferlib.toml").read_text(encoding="utf-8"))
@@ -142,7 +142,7 @@ def seed_of(name: str, extra: Sequence[str]) -> int:
 
 def new_run_dir(name: str, extra: Sequence[str]) -> Path:
     """Create the folder of a new run. It fails if the folder exists, so no run is overwritten."""
-    run_dir = RUNS / str(new_name(label_of(name), seed_of(name, extra)))
+    run_dir = RUNS / str(naming.new_name(naming.label_of(name), seed_of(name, extra)))
     run_dir.mkdir(parents=True)
     return run_dir
 
@@ -153,7 +153,29 @@ def git(*arguments: str) -> str | None:
     return result.stdout.strip() if result.returncode == 0 else None
 
 
-def record(run_dir: Path, name: str, device: str, command: Sequence[str]) -> None:
+def labels(
+    mode: str, name: str, device: str, run_dir: Path, extra: Sequence[str]
+) -> tuple[dict[str, str], list[str]]:
+    """How Weights & Biases sorts the run, and its options without the seed.
+
+    The seeds of one experiment share a group, and so do the trials of one sweep.
+    """
+    options: list[str] = []
+    rest = iter(extra)
+    for option in rest:
+        if option == "--train.seed":
+            next(rest, None)
+        elif not option.startswith("--train.seed="):
+            options.append(option)
+    ini = (RL / "configs" / f"{name}.ini").read_text(encoding="utf-8")
+    group = naming.group_of(naming.label_of(name), [ini, device, options])
+    if mode == "sweep":
+        group = run_dir.name
+    tags = ",".join(naming.tags_for("rl", name, device))
+    return {"WANDB_RUN_GROUP": group, "WANDB_JOB_TYPE": mode, "WANDB_TAGS": tags}, options
+
+
+def record(run_dir: Path, name: str, device: str, command: Sequence[str], **more: Any) -> None:
     """Write what is needed to repeat the run."""
     status = git("status", "--porcelain")
     facts = {
@@ -161,6 +183,7 @@ def record(run_dir: Path, name: str, device: str, command: Sequence[str]) -> Non
         "env": name,
         "device": device,
         "command": list(command),
+        **more,
         "started_at": datetime.now(UTC).isoformat(),
         "git": {"commit": git("rev-parse", "HEAD"), "dirty": status is None or bool(status)},
         "pufferlib_commit": PINS["commit"],
@@ -172,15 +195,17 @@ def puffer(
     mode: str, name: str, device: str, run_dir: Path, extra: Sequence[str], track: bool = False
 ) -> None:
     """Run PufferLib's own command line inside the run folder."""
+    sorting, options = labels(mode, name, device, run_dir, extra)
     command = [sys.executable, "-m", "pufferlib.pufferl", mode, name, "--slowly"]
     command += ["--log-dir", str(run_dir / "logs")]
     command += ["--checkpoint-dir", str(run_dir / "checkpoints")]
     if track:
         command += ["--wandb", "--wandb-project", "{{ project_slug }}-rl"]
+        command += ["--wandb-group", sorting["WANDB_RUN_GROUP"]]
     command += extra
     if mode != "eval":
-        record(run_dir, name, device, command)
-    sh(command, run_dir, tool_env(run_dir))
+        record(run_dir, name, device, command, group=sorting["WANDB_RUN_GROUP"], options=options)
+    sh(command, run_dir, tool_env(run_dir) | sorting)
 
 
 def train(name: str, device: str, extra: Sequence[str], track: bool) -> Path:
@@ -205,7 +230,7 @@ def newest_checkpoint(run_dir: Path | None) -> Path:
     found = list(folder.glob("**/checkpoints/*/*/*.bin"))
     if not found:
         raise SystemExit(f"no checkpoint in {folder}: train first with `just rl-train`")
-    return max(found, key=lambda path: (RunName.parse(path.parent.name).time, path.name))
+    return max(found, key=lambda path: (naming.RunName.parse(path.parent.name).time, path.name))
 
 
 def watch(name: str, device: str, run_dir: Path | None) -> None:

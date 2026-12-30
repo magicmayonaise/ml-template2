@@ -29,7 +29,7 @@ Run `just test-gpu` as well if you change the training loop and a GPU is availab
 | `deploy/` | Firmware notes and device benchmarks |
 {%- endif %}
 | `data/manifests/`, `data/expectations/` | Committed. All other data is ignored by git |
-| `reports/` | Committed results: `eval/`, `data_quality/`, `eda/` |
+| `reports/` | Committed results: `eval/`, `logbook/`, `data_quality/`, `eda/` |
 | `runs/`, `.cache/` | Written by tools and ignored by git |
 
 The table under "What goes where" in `README.md` lists every library. `just layout` names misplaced files.
@@ -38,6 +38,7 @@ The table under "What goes where" in `README.md` lists every library. `just layo
 
 - **Files:** never let a library write to its default folder. `utils/paths.py` sets the folders, so import `{{ package_name }}` before Hugging Face or Weights & Biases in a script. A new folder needs an entry in `utils/layout.py` and in the README table.
 - **Run names:** `utils/naming.py` builds the name of every run, and its folder, its tracker and its zip file use it. Never set `hydra.run.dir`, rename a run folder or call `wandb.init` with another name. Set a label with `name=<label>`.
+- **Logbook:** every experiment has a page in `reports/logbook/`. Start it with `just logbook new <label>` before training, and add the runs with `just logbook add`. Leave the result and the decision to the author, or mark your text as a proposal.
 - **Aule data:** keep Aule's data, weights and results off Kaggle, Colab, Camber, the Hugging Face Hub and Weights & Biases. Only public or made-up data may go there until Aule agrees.
 - **Dependencies:** install with `just setup` or `just setup-gpu`. Never combine the `cpu` and `cuda` extras, and never run a bare `uv sync`, which removes PyTorch. Do not use `UV_EXTRA_INDEX_URL`.
 - **Offline and online code:** code in `src/` must not import `nemo_curator`, `ray` or `pufferlib`. Ruff enforces this. Data reaches training only as shards plus a manifest in `data/manifests/`.
@@ -61,6 +62,6 @@ The table under "What goes where" in `README.md` lists every library. `just layo
 
 1. `specs/` holds intent, specification and plan before the work starts.
 2. `handoff/` holds short notes between sessions. Delete them when they are done.
-3. `reports/` holds results, and `docs/adr/` holds decisions that should last.
+3. `reports/` holds results, with one page per experiment in `reports/logbook/`. `docs/adr/` holds decisions that should last.
 
 Do not create `TASK-*.md` files in the repository root.

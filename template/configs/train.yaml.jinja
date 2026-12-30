@@ -34,6 +34,9 @@ tracking:
   mode: offline
 {%- endif %}
   project: {{ project_slug }}
+  # Your own words to filter by, such as tags=[pilot]. The platform, the hardware, the data and
+  # `baseline`, `resumed` or `uncommitted` are added for you.
+  tags: []
 
 hydra:
   job:

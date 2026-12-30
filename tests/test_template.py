@@ -460,6 +460,20 @@ def test_minimal_project_works(tmp_path: Path) -> None:
     assert "Samples: 64, in 16 independent groups" in report
     assert "Seeds: 1, 2, 3, 4, 5" in report
 
+    # The logbook ties the experiment to its runs, and says what is missing.
+    run(project, "just", "logbook", "new", "a-vs-b")
+    runs = [folder.relative_to(project).as_posix() for folder in project.glob("runs/*_side-*/")]
+    assert "Still to write" in run(project, "just", "logbook", "add", "a-vs-b", *runs)
+    status = run(project, "just", "logbook")
+    assert "a-vs-b: write Question" in status and "side-" not in status
+    (page,) = (project / "reports" / "logbook").glob("*.md")
+    text = page.read_text(encoding="utf-8")
+    page.write_text(text.replace("## Decision", "## Decision\n\nKeep a."), encoding="utf-8")
+    logbook_test = ("just", "test", "tests/test_logbook.py")
+    assert "a decision, but no Question" in run(project, *logbook_test, ok=False)
+    page.write_text(text, encoding="utf-8")
+    run(project, *logbook_test)
+
     for name, shift in (("a", 0.0), ("b", 0.2)):
         rows = [
             {"sample_id": f"s{i}", "group_id": f"g{i // 2}", "accuracy": (i % 7) / 10 + shift}

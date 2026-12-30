@@ -36,6 +36,7 @@ def test_every_file_is_where_it_belongs() -> None:
 {%- if include_rl %}
         ("runs/rl/test/run.json", "not named like a run"),
 {%- endif %}
+        ("reports/logbook/My notes.md", "just logbook new"),
         ("notes.txt", "not one of the files of the main folder"),
     ],
 )
@@ -60,6 +61,7 @@ def test_generated_files_have_a_home(tmp_path: Path) -> None:
         "data/raw/tubes/train.parquet",
         "data/curated/tubes/v1/train-00000.parquet",
         "reports/data_quality/tubes.md",
+        "reports/logbook/20260131_gated-vs-mean.md",
         ".cache/huggingface/hub/model.safetensors",
         "notebooks/eda.ipynb",
         "uv.lock",
@@ -96,8 +98,10 @@ def test_tracked_files_go_to_the_run(tmp_path: Path) -> None:
         "import sys; from pathlib import Path\n"
         "from {{ package_name }}.contracts import TrackingSettings\n"
         "from {{ package_name }}.training.callbacks import build_callbacks\n"
+        "from {{ package_name }}.utils.naming import Labels\n"
+        "labels = Labels('the-name', 'the-group', 'the-job', ('the-tag',))\n"
         "tracking = TrackingSettings(backend='{{ experiment_tracker }}', enabled=True, project='x')\n"
-        "[c.on_end({}) for c in build_callbacks(tracking, Path(sys.argv[1]), {}, 'x')]"
+        "[c.on_end({}) for c in build_callbacks(tracking, Path(sys.argv[1]), {}, labels)]"
     )
     home, here, run = (tmp_path / name for name in ("home", "here", "run"))
     home.mkdir()
@@ -106,9 +110,12 @@ def test_tracked_files_go_to_the_run(tmp_path: Path) -> None:
     env |= {"HOME": str(home), "USERPROFILE": str(home)}
     subprocess.run([sys.executable, "-c", code, run], cwd=here, env=env, check=True)
 {%- if experiment_tracker == 'wandb' %}
-    assert list((run / "wandb").glob("offline-run-*"))
+    (log,) = (run / "wandb").glob("offline-run-*/run-*.wandb")
+    labels = log.read_bytes()
 {%- else %}
-    assert (run / "mlflow.db").is_file() and list((run / "mlflow").rglob("config.json"))
+    labels = (run / "mlflow.db").read_bytes()
+    assert list((run / "mlflow").rglob("config.json"))
 {%- endif %}
+    assert all(word in labels for word in (b"the-name", b"the-group", b"the-job", b"the-tag"))
     assert not [*home.rglob("*"), *here.rglob("*")]
 {%- endif %}

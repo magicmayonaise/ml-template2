@@ -33,6 +33,7 @@ New here, or something went wrong? [docs/workflow.md](docs/workflow.md) shows wh
 | `just smoke` | Train the trivial baseline and the model for two steps, then compare them |
 | `just predict ...` | Score a finished run on another split, such as `test` |
 | `just evaluate ...` | Compare two runs, or two methods over several seeds |
+| `just logbook` | Say which experiments still need a result or a decision |
 | `just layout` | Say which files are not where they belong |
 | `just fetch-data ...` | Download a public dataset into `data/raw/` |
 | `just check-data ...` | Check raw data against its rules |
@@ -76,6 +77,7 @@ Every library has one place for the files it needs and one for the files it writ
 | ONNX, from the main model | `scripts/export_onnx.py`, which you add | `deploy/model.onnx` |
 {%- endif %}
 | Matplotlib | Nothing | Figures: `reports/eda/`. Cache: `.cache/matplotlib/` |
+| The logbook | Your words, in `reports/logbook/` | The table of runs on the same page, with `just logbook add` |
 | Jupyter | `notebooks/`, without outputs | On Kaggle and Colab, one zip per run: `<run>.zip` |
 
 - **Committed:** everything that you write, the manifests and the reports.
@@ -108,6 +110,38 @@ The code builds the name, so you only choose the label: lower-case letters, digi
 - **Never overwritten:** a run stops if its folder already holds a run. Only `just smoke` reuses its two folders in `runs/smoke/`.
 
 Files inside a run have fixed names, such as `model.pt`.
+
+{% if experiment_tracker != 'local' %}### Labels in {{ {'wandb': 'Weights & Biases', 'mlflow': 'MLflow'}[experiment_tracker] }}
+
+Names stay short, because the rest goes into labels that you can sort and filter by. They are set for you, offline too.
+
+| Label | Example | What it does |
+| --- | --- | --- |
+| Group | `gated-3fa9c1` | Joins the seeds of one experiment. Any other setting that changes gives a new code |
+| Job type | `train` | `train`, or `smoke` for a two-step trial{% if include_rl %}. In `rl/`, also `sweep`{% endif %} |
+| Tags | `kaggle`, `cloud_t4`, `baseline` | The platform, the hardware, the data, and `baseline`, `resumed` or `uncommitted` when true |
+
+Add your own tags with `tracking.tags=[pilot]`.{% if experiment_tracker == 'wandb' %} To see the average of all seeds in one line, click **Group** above the list of runs and choose **Group**.{% endif %}
+
+{% endif %}## Logbook
+
+`reports/logbook/` has one page per experiment: the question, your prediction, the runs, the result and the decision. The runs themselves stay on one machine, so the page is what you and others find later.
+
+1. **Before you train,** start a page, write its first two parts, and commit it:
+
+   ```bash
+   just logbook new gated-vs-mean
+   ```
+
+2. **After you train,** write the runs into it. This adds each run's name, group and scores, and the options that repeat it:
+
+   ```bash
+   just logbook add gated-vs-mean runs/*_mean_* runs/*_gated_*
+   ```
+
+3. **Write the result and the decision** on the page, and commit it.
+
+`just logbook` alone shows which pages are unfinished and which runs are on no page. `just test` fails if a page has a decision but no runs or no result.
 
 ## Train
 
@@ -213,7 +247,7 @@ just rl-constellation         # compare all runs
 
 The first environment, `pipe_nav`, is a straight tube seen from above: drive to the end, then reverse out without touching the wall. **Its numbers are made up.** Replace the speed, the steering and the slip in `rl/envs/pipe_nav/pipe_nav.h` once you have measured the real robot. The policy sees its exact position, which a real robot does not, so treat the result as a test of the pipeline and not of the robot.
 
-Options after the command go to PufferLib: `just rl-train --env.slip 0.04 --train.seed 1`. Add `--track` to log with Weights & Biases, offline unless you set `WANDB_MODE=online`.
+Options after the command go to PufferLib: `just rl-train --env.slip 0.04 --train.seed 1`. Add `--track` to log with Weights & Biases, offline unless you set `WANDB_MODE=online`. `just logbook add` takes these runs too: `just logbook add tubes runs/rl/*_pipe-nav_*`.
 
 **To add an environment,** copy `rl/envs/pipe_nav/`, `rl/configs/pipe_nav.ini` and `rl/tests/pipe_nav_test.c`, rename them, and run `just rl-test`.
 

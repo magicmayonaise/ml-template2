@@ -12,9 +12,12 @@ This module only uses the standard library, because `rl/` has its own environmen
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import subprocess
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cache
@@ -26,6 +29,8 @@ PLATFORMS = ("local", "kaggle", "colab", "camber")
 EXAMPLE = "20261230-222530_exp001-baseline_local_s42_48e0a4e"
 LABEL = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 MAX_LABEL = 40
+# Two runs that differ only in these belong to one experiment: `just evaluate` pairs them by seed.
+NOT_SETTINGS = ("name", "seed", "resume", "tracking")
 _NAME = re.compile(
     r"(?P<time>\d{8}-\d{6})_(?P<label>" + LABEL + r")_(?P<platform>" + "|".join(PLATFORMS) + ")"
     r"_s(?P<seed>\d+)_(?P<code>[0-9a-f]{7}(?:-dirty)?|nogit)(?:_j(?P<job>\d+))?"
@@ -63,6 +68,40 @@ class RunName:
             code=found["code"],
             job=None if found["job"] is None else int(found["job"]),
         )
+
+
+@dataclass(frozen=True)
+class Labels:
+    """How a tracker sorts a run. `name` is the run name, and `group` joins the seeds."""
+
+    name: str
+    group: str
+    job_type: str = "train"
+    tags: tuple[str, ...] = ()
+
+
+def group_of(label: str | None, settings: object) -> str:
+    """The label and a short code for the settings, such as gated-3fa9c1.
+
+    Runs with the same settings get the same group, whatever their seed. A changed learning rate
+    gives another code, so the runs of different settings are never averaged by accident.
+    """
+    if isinstance(settings, Mapping):
+        settings = {key: value for key, value in settings.items() if key not in NOT_SETTINGS}
+    text = json.dumps(settings, sort_keys=True, default=str)
+    return f"{check_label(label)}-{hashlib.sha256(text.encode()).hexdigest()[:6]}"
+
+
+def tags_for(*extra: str | None) -> tuple[str, ...]:
+    """The platform, `uncommitted` if the code was not committed, and any others, each once."""
+    dirty = "uncommitted" if code_version().endswith("-dirty") else None
+    return tuple(dict.fromkeys(tag for tag in (platform(), dirty, *extra) if tag))
+
+
+def is_page_name(name: str) -> bool:
+    """A page of the logbook: <date>_<label>.md."""
+    found = re.fullmatch(r"\d{8}_(" + LABEL + r")\.md", name)
+    return found is not None and len(found[1]) <= MAX_LABEL
 
 
 def is_run_name(text: str) -> bool:
