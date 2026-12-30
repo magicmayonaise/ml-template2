@@ -75,6 +75,10 @@ class MlflowLogger:
     def __init__(self, project: str, run_dir: Path, config: dict[str, Any]) -> None:
         if not mlflow.is_tracking_uri_set():
             mlflow.set_tracking_uri(f"sqlite:///{(run_dir / 'mlflow.db').resolve().as_posix()}")
+            # Otherwise MLflow puts files in mlruns/, in whatever folder you are in.
+            if mlflow.get_experiment_by_name(project) is None:
+                files = (run_dir / "mlflow").resolve().as_uri()
+                mlflow.create_experiment(project, artifact_location=files)
         mlflow.set_experiment(project)
         mlflow.start_run(run_name=run_dir.name)
         mlflow.log_dict(config, "config.json")

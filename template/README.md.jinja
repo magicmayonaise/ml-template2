@@ -64,7 +64,7 @@ Every library has one place for the files it needs and one for the files it writ
 {%- if experiment_tracker == 'wandb' %}
 | Weights & Biases | `tracking` in `configs/train.yaml` | `runs/<date>/<time>/wandb/`. Downloads: `.cache/wandb/` |
 {%- elif experiment_tracker == 'mlflow' %}
-| MLflow | `tracking` in `configs/train.yaml` | `runs/<date>/<time>/mlflow.db` |
+| MLflow | `tracking` in `configs/train.yaml` | `runs/<date>/<time>/`: `mlflow.db`, `mlflow/` |
 {%- endif %}
 | PyTorch | `configs/model/`, `configs/train.yaml` | `runs/<date>/<time>/`: `model.pt`, `checkpoint.pt`. Downloads: `.cache/torch/` |
 {%- if include_rl %}

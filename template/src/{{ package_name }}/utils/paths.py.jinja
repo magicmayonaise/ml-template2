@@ -39,6 +39,10 @@ def use_project_folders() -> None:
         return  # installed somewhere else as a normal package
     for variable, folder in LIBRARY_FOLDERS.items():
         os.environ.setdefault(variable, str(CACHE / folder))
-    # Both report on their own use unless this is off, W&B even when it logs offline.
+    # These report on their own use unless it is switched off, W&B even when it logs offline.
     os.environ.setdefault("GX_ANALYTICS_ENABLED", "false")
+{%- if experiment_tracker == 'mlflow' %}
+    os.environ.setdefault("MLFLOW_DISABLE_TELEMETRY", "true")
+{%- elif experiment_tracker == 'wandb' %}
     os.environ.setdefault("WANDB_ERROR_REPORTING", "false")
+{%- endif %}
